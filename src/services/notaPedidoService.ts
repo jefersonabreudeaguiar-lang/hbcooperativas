@@ -884,12 +884,15 @@ export function buildFichaFromNota(
   }
   const cooperadoCanonico = nota.cooperadoId;
   const existente = encontrarFichaExistenteParaLancamento(data, nota, cooperadoCanonico, opts);
-  const id =
-    existente?.id ??
-    idEstavelFichaCorrida(nota.id, cooperadoCanonico, {
-      fotoIndex: opts?.fotoIndex,
-      participanteIndex: opts?.participanteIndex,
-    });
+  const idEstavel = idEstavelFichaCorrida(nota.id, cooperadoCanonico, {
+    fotoIndex: opts?.fotoIndex,
+    participanteIndex: opts?.participanteIndex,
+  });
+  let id = existente?.id ?? idEstavel;
+  if (!existente && sufixoFoto) {
+    const idsUsados = new Set(data.fichaCorrida.filter((f) => f.notaPedidoId === nota.id).map((f) => f.id));
+    for (let sufixo = 1; idsUsados.has(id); sufixo++) id = `${idEstavel}_r${sufixo}`;
+  }
   const createdAt = existente?.createdAt ?? new Date().toISOString();
   return {
     id,

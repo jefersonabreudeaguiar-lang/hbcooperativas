@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Plus, Calculator, Shield } from "lucide-react";
 import { useAppData } from "@/hooks/useAppData";
 import { usePermissions } from "@/hooks/usePermissions";
@@ -12,9 +12,10 @@ import { AlertBanner } from "@/components/ui/AlertBanner";
 import { updateData } from "@/services/dataStore";
 import {
   aplicarAtualizacaoMembroEquipe,
+  aplicarContadorEquipeCriado,
   cadastrarContadorEquipeComNuvem,
   listContadoresEquipeIncluindoInativos,
-  sincronizarSenhaContadorNaNuvem,
+  atualizarMembroEquipeNaNuvem,
 } from "@/services/equipeService";
 import { CONTADOR_ACESSO_DESCRICAO, PRESET_CONTADOR, getUserFuncaoLabel } from "@/permissions";
 import {
@@ -23,6 +24,8 @@ import {
 } from "@/lib/staff/contadorAcessoOperacionalContrato";
 import { MODULOS_ACESSO } from "@/permissions";
 import type { User } from "@/types";
+import { secureApiFetch } from "@/lib/security/clientSession";
+import { normalizeCnpj } from "@/utils/cooperativa";
 
 interface EquipeContadorPanelProps {
   cooperativaId: string;
@@ -45,6 +48,47 @@ export function EquipeContadorPanel({ cooperativaId, cooperativaCnpj }: EquipeCo
   const [erro, setErro] = useState("");
   const [salvando, setSalvando] = useState(false);
   const [feedbackOk, setFeedbackOk] = useState<string | null>(null);
+  const [cloudListError, setCloudListError] = useState(false);
+
+  useEffect(() => {
+    const cnpj = normalizeCnpj(cooperativaCnpj ?? "");
+    if (!podeGerenciarEquipe || cnpj.length !== 14) return;
+    const controller = new AbortController();
+    void (async () => {
+      try {
+        const response = await secureApiFetch(`/api/equipe/provision?cnpj=${cnpj}`, {
+          signal: controller.signal,
+        });
+        if (!response.ok) throw new Error("Consulta de contadores indisponível");
+        const { contadores: rows } = await response.json() as {
+          contadores: (Pick<User, "id" | "email" | "name" | "active"> & { funcao: string | null })[];
+        };
+        if (controller.signal.aborted) return;
+        setCloudListError(false);
+        if (!rows.length) return;
+        updateData((current) => {
+          const cloudIds = new Set(rows.map((row) => row.id));
+          return {
+            ...current,
+            users: [
+              ...current.users.filter((entry) => !cloudIds.has(entry.id)),
+              ...rows.map((row): User => ({
+                ...row,
+                funcao: row.funcao ?? undefined,
+                role: "contador",
+                cooperativaId,
+                cooperativaCnpj: cnpj,
+                password: current.users.find((entry) => entry.id === row.id)?.password ?? "",
+              })),
+            ],
+          };
+        });
+      } catch {
+        if (!controller.signal.aborted) setCloudListError(true);
+      }
+    })();
+    return () => controller.abort();
+  }, [cooperativaCnpj, cooperativaId, podeGerenciarEquipe, user?.id]);
 
   const contadores = useMemo(() => {
     if (!data) return [];
@@ -80,6 +124,10 @@ export function EquipeContadorPanel({ cooperativaId, cooperativaCnpj }: EquipeCo
   const salvar = async () => {
     setErro("");
     setFeedbackOk(null);
+    if (form.password && form.password.length < 6) {
+      setErro("Senha deve ter no mínimo 6 caracteres.");
+      return;
+    }
     setSalvando(true);
     try {
       if (editando) {
@@ -92,17 +140,19 @@ export function EquipeContadorPanel({ cooperativaId, cooperativaCnpj }: EquipeCo
           setErro(result.error);
           return;
         }
-        if (form.password && form.password.length >= 6) {
-          const updated = result.data.users.find((u) => u.id === editando.id);
-          if (updated) {
-            const cloudOk = await sincronizarSenhaContadorNaNuvem(updated, form.password);
-            if (!cloudOk) {
-              setErro("Alteração salva no aparelho, mas a senha não foi atualizada na nuvem. Tente novamente.");
-              return;
-            }
-          }
+        const updated = result.data.users.find((u) => u.id === editando.id);
+        if (!updated || !(await atualizarMembroEquipeNaNuvem(updated, form.password || undefined))) {
+          setErro("Não foi possível atualizar o contador na nuvem. Tente novamente.");
+          return;
         }
-        updateData(() => result.data);
+        updateData((current) => {
+          const latest = aplicarAtualizacaoMembroEquipe(current, user, editando.id, {
+            name: form.name,
+            funcao: form.funcao,
+            password: form.password || undefined,
+          });
+          return latest.ok ? latest.data : current;
+        });
         setFeedbackOk("Contador atualizado.");
       } else {
         const criado = await cadastrarContadorEquipeComNuvem(data, user, cooperativaId, cooperativaCnpj, form);
@@ -110,7 +160,7 @@ export function EquipeContadorPanel({ cooperativaId, cooperativaCnpj }: EquipeCo
           setErro(criado.error);
           return;
         }
-        updateData(() => criado.data);
+        updateData((current) => aplicarContadorEquipeCriado(current, user, criado.user));
         setFeedbackOk(
           `Contador cadastrado. O login ${form.email.trim().toLowerCase()} já funciona em qualquer dispositivo em hbcooperativas.vercel.app/login.`
         );
@@ -121,19 +171,35 @@ export function EquipeContadorPanel({ cooperativaId, cooperativaCnpj }: EquipeCo
     }
   };
 
-  const desativar = (contador: User) => {
-    const result = aplicarAtualizacaoMembroEquipe(data, user, contador.id, { active: false });
-    if (result.ok) updateData(() => result.data);
-  };
-
-  const reativar = (contador: User) => {
-    const result = aplicarAtualizacaoMembroEquipe(data, user, contador.id, { active: true });
-    if (result.ok) updateData(() => result.data);
+  const alterarStatus = async (contador: User, active: boolean) => {
+    setErro("");
+    setSalvando(true);
+    try {
+      const result = aplicarAtualizacaoMembroEquipe(data, user, contador.id, { active });
+      if (!result.ok) {
+        setErro(result.error);
+        return;
+      }
+      if (!(await atualizarMembroEquipeNaNuvem({ ...contador, active }))) {
+        setErro("Não foi possível alterar o acesso na nuvem. Tente novamente.");
+        return;
+      }
+      updateData((current) => {
+        const latest = aplicarAtualizacaoMembroEquipe(current, user, contador.id, { active });
+        return latest.ok ? latest.data : current;
+      });
+    } finally {
+      setSalvando(false);
+    }
   };
 
   return (
     <>
       <Card title="Contador / auditoria" className="mb-6">
+        {cloudListError && (
+          <AlertBanner variant="warning" title="A lista de contadores da nuvem está indisponível." className="mb-3" />
+        )}
+        {erro && !modalOpen && <AlertBanner variant="error" title={erro} className="mb-3" />}
         <p className="text-sm text-gray-500 mb-3">{CONTADOR_ACESSO_DESCRICAO}</p>
         <AlertBanner variant="warning" title="O que a contadora vê" className="mb-3">
           {CONTADOR_ACESSO_OPERACIONAL_AVISO} {CONTADOR_ACESSO_OPERACIONAL_ESCOPO}
@@ -182,11 +248,11 @@ export function EquipeContadorPanel({ cooperativaId, cooperativaCnpj }: EquipeCo
                   Editar
                 </Button>
                 {c.active ? (
-                  <Button size="sm" variant="secondary" onClick={() => desativar(c)}>
+                  <Button size="sm" variant="secondary" disabled={salvando} onClick={() => void alterarStatus(c, false)}>
                     Desativar
                   </Button>
                 ) : (
-                  <Button size="sm" onClick={() => reativar(c)}>
+                  <Button size="sm" disabled={salvando} onClick={() => void alterarStatus(c, true)}>
                     Reativar
                   </Button>
                 )}

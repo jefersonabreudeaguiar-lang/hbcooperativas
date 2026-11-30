@@ -70,9 +70,20 @@ export function calcularConciliacaoMensal(data: AppData, mesReferencia: string, 
   const cashPayments = confirmed.filter(p => dataLancamentoPagamento(p).slice(0, 7) === mesReferencia);
   const cash = fonte.livroCaixa.filter(l => resolverDataIsoLancamentoLivroCaixa(l, fonte).slice(0, 7) === mesReferencia);
   const notas = fonte.notasPedido.filter(n => n.mesReferencia === mesReferencia && ['conferida', 'pago'].includes(n.status));
-  const fichas = dedupeFichaCorridaPorNota(fonte.fichaCorrida.filter(f => f.mesReferencia === mesReferencia && fichaValidaNoExtrato(fonte, f)), fonte.notasPedido);
-  const fichaNotes = new Set(fichas.map(f => f.notaPedidoId));
-  const notasSemFicha = notas.filter(n => !fichaNotes.has(n.id)).length;
+  const notaIds = new Set(notas.map(n => n.id));
+  const fichas = dedupeFichaCorridaPorNota(fonte.fichaCorrida.filter(
+    f => f.mesReferencia === mesReferencia && notaIds.has(f.notaPedidoId) && fichaValidaNoExtrato(fonte, f)
+  ), fonte.notasPedido);
+  const brutoFichaPorNota = new Map<string, number>();
+  for (const ficha of fichas) {
+    const anterior = brutoFichaPorNota.get(ficha.notaPedidoId) ?? 0;
+    brutoFichaPorNota.set(ficha.notaPedidoId, anterior + Math.round(ficha.valorBruto * 100));
+  }
+  const notasSemFicha = notas.filter(n => !brutoFichaPorNota.has(n.id)).length;
+  const notasComFichaDivergente = notas.filter(n => {
+    const bruto = brutoFichaPorNota.get(n.id);
+    return bruto !== undefined && bruto !== Math.round(n.valorBruto * 100);
+  }).length;
   const totalAPagar = round2(sumBy(fonte.cooperados, c => getTotalAPagarCooperado(fonte, c.id, mesReferencia, coopId)));
   const totalPago = round2(sumBy(cashPayments, p => p.valorLiquido));
   const totalBruto = round2(sumBy(cashPayments, p => p.valorBruto));
@@ -92,6 +103,10 @@ export function calcularConciliacaoMensal(data: AppData, mesReferencia: string, 
   }).length;
   add('entregas_ficha', 'Entregas × Ficha', 'Competência das entregas: compara notas conferidas com a ficha registrada, sem alterar valores históricos.',
     sumBy(notas, n => n.valorBruto), sumBy(fichas, f => f.valorBruto), 'Notas conferidas (bruto)', 'Ficha corrida (bruto)');
+  if (notasSemFicha || notasComFichaDivergente) {
+    linhas[0].status = 'divergencia';
+    linhas[0].detalhe = `${notasSemFicha} nota(s) sem ficha e ${notasComFichaDivergente} com bruto diferente.`;
+  }
   add('pagamentos_caixa', 'Pagamentos brutos × Livro Caixa', 'Data efetiva do pagamento: bruto registrado versus débito bruto salvo no caixa. O líquido é mostrado separadamente no painel.',
     totalBruto, sumCash('pagamento_cooperado', 'debito'), 'Bruto dos pagamentos confirmados', 'Débitos brutos no caixa',
     links(p => p.valorBruto, (o, id) => o === `pg_caixa_${id}`, 'debito'));

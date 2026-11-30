@@ -59,6 +59,13 @@ export async function evaluatePublicStaffRegistration(
   if (!isStaffRole(role)) {
     return { allowed: true, asPrincipal: false };
   }
+  if (!isStaffManagementRole(role)) {
+    return {
+      allowed: false,
+      error: "Este perfil precisa ser cadastrado por uma equipe autorizada.",
+      code: "STAFF_REGISTRATION_RESTRICTED",
+    };
+  }
 
   const digits = cooperativaCnpj ? normalizeCnpj(cooperativaCnpj) : "";
   if (digits.length !== 14) {

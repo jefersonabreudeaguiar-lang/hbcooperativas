@@ -2,7 +2,10 @@ import { preservarCotasIngresso } from "@/services/cotaIngressoMerge";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { PagamentoDowngradeBloqueado } from "@/services/pagamentoRegistroMerge";
 import { aplicarPreservacaoPagamentosConfirmadosNoOperacionalComAudit } from "@/services/pagamentoIntegridadeService";
-import { aplicarPreservacaoFichasReferenciadasPorPagamentosNoOperacional } from "@/services/fichaCorridaPagamentoGuard";
+import {
+  aplicarPreservacaoFichasReferenciadasPorPagamentosNoOperacional,
+  idsDuplicadosInconsistentesFichaCorrida,
+} from "@/services/fichaCorridaPagamentoGuard";
 import { aplicarPreservacaoLivroCaixaPagamentosConfirmadosNoOperacional } from "@/services/livroCaixaPagamentoGuard";
 import type {
   Instituicao,
@@ -188,6 +191,9 @@ export async function uploadOperacionalSync(
   payload: OperacionalSyncPayload,
   options?: UploadOperacionalSyncOptions
 ): Promise<UploadOperacionalSyncResult> {
+  if (idsDuplicadosInconsistentesFichaCorrida(payload.fichaCorrida).length) {
+    return { ok: false, error: "Sincronização interrompida porque o mesmo ID identifica lançamentos diferentes." };
+  }
   let toUpload = payload;
   let blockedDowngrades: PagamentoDowngradeBloqueado[] = [];
 

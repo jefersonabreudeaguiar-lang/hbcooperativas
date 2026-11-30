@@ -29,6 +29,7 @@ import {
   aplicarPreservacaoFinanceiraFullResetNoOperacional,
 } from "@/services/pagamentoRegistroMerge";
 import { reconciliarFichaFromNotasConferidas } from "@/services/notaPedidoService";
+import { idsDuplicadosInconsistentesFichaCorrida } from "@/services/fichaCorridaPagamentoGuard";
 import { markHbStaleBeforeOperacionalUpload } from "@/modules/hb-credit/engine/operationalAuthoritativeCreditBaseChange";
 
 export const dynamic = "force-dynamic";
@@ -137,8 +138,17 @@ async function writeSync(request: Request) {
   }
 
   if (section === "operacional") {
-    const existing = await fetchOperacionalSync(supabase, cnpj);
     const raw = body.payload as OperacionalSyncPayload;
+    if (Array.isArray(raw.fichaCorrida) && idsDuplicadosInconsistentesFichaCorrida(raw.fichaCorrida).length) {
+      return NextResponse.json(
+        {
+          error: "Sincronização interrompida porque o mesmo ID identifica lançamentos diferentes.",
+          code: "OPERACIONAL_FICHA_ID_DUPLICADO",
+        },
+        { status: 409 }
+      );
+    }
+    const existing = await fetchOperacionalSync(supabase, cnpj);
     if (existing?.fullReset === true) {
       const prevVer = existing.operationalResetVersion ?? 0;
       const nextVer = raw.operationalResetVersion ?? 0;

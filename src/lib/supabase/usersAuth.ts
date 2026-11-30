@@ -25,6 +25,7 @@ export type AppUserRow = {
 };
 
 export interface UpsertAppUserInput {
+  createOnly?: boolean;
   id: string;
   email: string;
   password: string;
@@ -187,16 +188,19 @@ export async function upsertAppUser(
 
   const row = buildAppUserRow(input, password_hash);
 
-  let { data, error } = await supabase.from("app_users").upsert(row, { onConflict: "id" }).select().single();
-  if (error && isMissingColumn(error)) {
-    ({ data, error } = await supabase
-      .from("app_users")
-      .upsert(buildLegacyAppUserRow(input, password_hash), { onConflict: "id" })
+  const write = (value: typeof row | ReturnType<typeof buildLegacyAppUserRow>) => {
+    const users = supabase.from("app_users");
+    return (input.createOnly ? users.insert(value) : users.upsert(value, { onConflict: "id" }))
       .select()
-      .single());
+      .single();
+  };
+  let { data, error } = await write(row);
+  if (error && isMissingColumn(error)) {
+    ({ data, error } = await write(buildLegacyAppUserRow(input, password_hash)));
   }
 
   if (error) {
+    if (input.createOnly && error.code === "23505") return null;
     if (isMissingTable(error)) return null;
     if (isRoleCheckViolation(error)) {
       throw Object.assign(new Error("APP_USERS_ROLE_CHECK"), { cause: error });
