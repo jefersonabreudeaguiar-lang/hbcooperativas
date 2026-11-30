@@ -39,13 +39,17 @@ export async function atualizarEntradaStaff(user: Omit<User, "password">, ativa:
     let cadastrosConsulta: ReturnType<typeof fetchCooperadosFromCloud> | undefined;
     try { if (typeof window !== 'undefined') store = window.localStorage; } catch { /* optional accelerator */ }
     const existing = await conferirEntradaStaffExistente(owner, getData, async () => {
-      cadastrosConsulta = lerEntradaStaffComRetry("os cooperados", () => fetchCooperadosFromCloud(user.cooperativaCnpj!, { confirmarCompleta: true }), (r) => r.ok, ativa);
-      const [revision, cadastros] = await Promise.all([fetchCooperativaCloudRevision(user.cooperativaCnpj!), cadastrosConsulta]);
-      if (!revision || !cadastros.ok) return null;
+      const [revision, cadastros] = await Promise.allSettled([
+        fetchCooperativaCloudRevision(user.cooperativaCnpj!),
+        lerEntradaStaffComRetry("os cooperados", () => fetchCooperadosFromCloud(user.cooperativaCnpj!, { confirmarCompleta: true }), (r) => r.ok, ativa),
+      ]);
+      if (cadastros.status !== "fulfilled" || !cadastros.value.ok) return null;
+      cadastrosConsulta = Promise.resolve(cadastros.value);
+      if (revision.status !== "fulfilled" || !revision.value) return null;
       const current = getData(), coopId = resolveGestaoCooperativaId(user, current);
       if (!coopId) return null;
-      const merged = mergeCloudCooperadosIntoData(current, cadastros.cooperados, user.cooperativaCnpj!, coopId);
-      return JSON.stringify(merged.cooperados) === JSON.stringify(current.cooperados) ? revision : null;
+      const merged = mergeCloudCooperadosIntoData(current, cadastros.value.cooperados, user.cooperativaCnpj!, coopId);
+      return JSON.stringify(merged.cooperados) === JSON.stringify(current.cooperados) ? revision.value : null;
     }, store);
     if (!ativa()) throw Error('Entrada cancelada.');
     if (existing) return existing;

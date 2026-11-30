@@ -1,5 +1,6 @@
 /** Entry has priority over new background jobs; existing writes must finish normally. */
 let entries = 0;
+export const STAFF_ENTRADA_REFRESH_EVENT = "hb:staff-entrada-refresh";
 export function staffEntradaEmAndamento(): boolean { return entries > 0; }
 export function iniciarStaffEntrada(): () => void {
   entries++;

@@ -118,20 +118,20 @@ export function SyncStatusChip({
 
 /** Responsável / staff — pull da nuvem ao toque (sem push que zera o painel). */
 export function StaffAtualizarButton({ className }: { className?: string }) {
-  const { lastSyncedAt, syncing } = useSyncStatus();
+  const { lastSyncedAt, lastSyncError, syncing } = useSyncStatus();
   const [busy, setBusy] = useState(false);
   const startedAtRef = useRef(0);
   const spinning = busy || syncing;
 
   useEffect(() => {
     if (!busy) return;
-    if (!syncing && lastSyncedAt != null && lastSyncedAt >= startedAtRef.current) {
+    if (!syncing && (lastSyncError || (lastSyncedAt != null && lastSyncedAt >= startedAtRef.current))) {
       setBusy(false);
       return;
     }
     const id = window.setTimeout(() => setBusy(false), 90_000);
     return () => window.clearTimeout(id);
-  }, [busy, lastSyncedAt, syncing]);
+  }, [busy, lastSyncedAt, lastSyncError, syncing]);
 
   return (
     <button
@@ -139,8 +139,7 @@ export function StaffAtualizarButton({ className }: { className?: string }) {
       onClick={() => {
         if (busy || syncing) return;
         startedAtRef.current = Date.now();
-        setBusy(true);
-        requestStaffGestaoAtualizar();
+        if (requestStaffGestaoAtualizar() === "sync") setBusy(true);
         void requestManualCooperadoReleaseUpgrade();
       }}
       disabled={spinning}
