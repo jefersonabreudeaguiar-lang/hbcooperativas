@@ -802,7 +802,7 @@ export default function RelatoriosPage() {
       }
       case "conciliacao_mensal": {
         const conc = calcularConciliacaoMensal(data, mes, coopId ?? undefined);
-        headers = ["Verificação", "Fonte A", "Valor A", "Fonte B", "Valor B", "Diferença", "Status"];
+        headers = ["Verificação", "Fonte A", "Valor A", "Fonte B", "Valor B", "Diferença", "Status", "Detalhe"];
         rows = conc.linhas.map((l) => [
           l.label,
           l.labelA,
@@ -811,6 +811,7 @@ export default function RelatoriosPage() {
           String(l.valorB),
           String(l.diferenca),
           l.status,
+          l.detalhe ?? "",
         ]);
         break;
       }

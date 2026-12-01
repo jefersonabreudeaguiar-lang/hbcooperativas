@@ -1,6 +1,7 @@
 import type { AppData } from "@/types";
 import { round2, sumBy } from "@/utils/calculations";
 import { hrefRelatorio } from "@/utils/relatorioRoutes";
+import { formatCurrency } from "@/utils/format";
 import {
   dedupeFichaCorridaPorNota,
   fichaValidaNoExtrato,
@@ -10,6 +11,7 @@ import { listMesesComLancamentos } from "@/services/relatorioService";
 import { dataLancamentoPagamento, resolverDataIsoLancamentoLivroCaixa } from "@/services/livroCaixaService";
 import { contadorDadosCooperativa } from '@/lib/staff/contadorDadosCooperativa';
 import { getUserCooperativaId } from "@/utils/cooperativa";
+import { recomporBrutoDeFichaHistorica } from "@/services/conciliacaoFichaHistorica";
 
 export type ConciliacaoStatus = "ok" | "divergencia" | "ausente" | "parcial";
 
@@ -75,14 +77,25 @@ export function calcularConciliacaoMensal(data: AppData, mesReferencia: string, 
     f => f.mesReferencia === mesReferencia && notaIds.has(f.notaPedidoId) && fichaValidaNoExtrato(fonte, f)
   ), fonte.notasPedido);
   const brutoFichaPorNota = new Map<string, number>();
+  const fichasPorNota = new Map<string, typeof fichas>();
   for (const ficha of fichas) {
     const anterior = brutoFichaPorNota.get(ficha.notaPedidoId) ?? 0;
     brutoFichaPorNota.set(ficha.notaPedidoId, anterior + Math.round(ficha.valorBruto * 100));
+    const grupo = fichasPorNota.get(ficha.notaPedidoId) ?? [];
+    grupo.push(ficha);
+    fichasPorNota.set(ficha.notaPedidoId, grupo);
   }
   const notasSemFicha = notas.filter(n => !brutoFichaPorNota.has(n.id)).length;
+  let recomposicao = 0;
+  let notasRecompostas = 0;
   const notasComFichaDivergente = notas.filter(n => {
     const bruto = brutoFichaPorNota.get(n.id);
-    return bruto !== undefined && bruto !== Math.round(n.valorBruto * 100);
+    if (bruto === undefined || bruto === Math.round(n.valorBruto * 100)) return false;
+    const ajuste = recomporBrutoDeFichaHistorica(fonte, n, fichasPorNota.get(n.id) ?? []);
+    if (!ajuste) return true;
+    recomposicao += ajuste;
+    notasRecompostas++;
+    return bruto + ajuste !== Math.round(n.valorBruto * 100);
   }).length;
   const totalAPagar = round2(sumBy(fonte.cooperados, c => getTotalAPagarCooperado(fonte, c.id, mesReferencia, coopId)));
   const totalPago = round2(sumBy(cashPayments, p => p.valorLiquido));
@@ -102,10 +115,14 @@ export function calcularConciliacaoMensal(data: AppData, mesReferencia: string, 
     return Math.abs(amount - sumBy(rows, l => l.valor)) > TOLERANCIA || (amount > TOLERANCIA && rows.length === 0) || new Set(rows.map(l => l.origemId)).size !== rows.length;
   }).length;
   add('entregas_ficha', 'Entregas × Ficha', 'Competência das entregas: compara notas conferidas com a ficha registrada, sem alterar valores históricos.',
-    sumBy(notas, n => n.valorBruto), sumBy(fichas, f => f.valorBruto), 'Notas conferidas (bruto)', 'Ficha corrida (bruto)');
+    sumBy(notas, n => n.valorBruto), sumBy(fichas, f => f.valorBruto) + recomposicao / 100, 'Notas conferidas (bruto)', 'Ficha corrida (bruto)');
+  if (notasRecompostas) {
+    linhas[0].labelB = 'Ficha registrada + recomposição histórica';
+    linhas[0].detalhe = `${notasRecompostas} nota(s) com recomposição histórica de ${formatCurrency(recomposicao / 100)}, sustentada pelas notas e pela ficha sobrevivente. Recibos e caixa preservados.`;
+  }
   if (notasSemFicha || notasComFichaDivergente) {
     linhas[0].status = 'divergencia';
-    linhas[0].detalhe = `${notasSemFicha} nota(s) sem ficha e ${notasComFichaDivergente} com bruto diferente.`;
+    linhas[0].detalhe = [linhas[0].detalhe, `${notasSemFicha} nota(s) sem ficha e ${notasComFichaDivergente} com bruto diferente.`].filter(Boolean).join(' ');
   }
   add('pagamentos_caixa', 'Pagamentos brutos × Livro Caixa', 'Data efetiva do pagamento: bruto registrado versus débito bruto salvo no caixa. O líquido é mostrado separadamente no painel.',
     totalBruto, sumCash('pagamento_cooperado', 'debito'), 'Bruto dos pagamentos confirmados', 'Débitos brutos no caixa',
@@ -130,6 +147,12 @@ export function calcularConciliacaoMensal(data: AppData, mesReferencia: string, 
     valorA: hb, valorB: hb, labelA: 'Retido nos pagamentos', labelB: 'Referência de retenção', diferenca: 0, status: hb ? 'parcial' : 'ausente',
     detalhe: hb ? 'Informativo: este valor não comprova, sozinho, conciliação com o ledger de compras HB.' : 'Nenhuma retenção HB nos pagamentos deste mês.' });
   const alertas: AlertaConciliacao[] = [];
+  if (notasRecompostas) alertas.push({
+    id: 'fichas_recompostas',
+    severidade: 'info',
+    titulo: 'Recomposição de fichas históricas',
+    descricao: `${formatCurrency(recomposicao / 100)} recompostos na consulta de ${notasRecompostas} nota(s). A ficha original permanece disponível para auditoria.`,
+  });
   for (const l of linhas.filter(l => l.status === 'divergencia')) alertas.push({ id: `div_${l.id}`, severidade: 'critico', titulo: `Divergência: ${l.label}`,
     descricao: l.detalhe ?? `Diferença de R$ ${Math.abs(l.diferenca).toFixed(2)} entre ${l.labelA} e ${l.labelB}.`, href: hrefRelatorio('conciliacao_mensal', { mes: mesReferencia }) });
   if (notasSemFicha) alertas.push({ id: 'notas_sem_ficha', severidade: 'critico', titulo: 'Notas conferidas sem ficha', descricao: `${notasSemFicha} entrega(s) conferida(s) sem ficha registrada.` });
