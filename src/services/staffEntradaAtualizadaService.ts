@@ -8,7 +8,7 @@ import { APP_BUILD_VERSION } from '@/lib/appBuildVersion';
 import { reconciliarEntradaStaffCloud } from '@/lib/staff/staffEntradaCloudReconcile';
 import { guardarCopiasEntradaStaff } from '@/lib/staff/staffEntradaRecovery';
 import { listPendingEntregaPublish } from '@/services/pendingEntregaPublishService';
-import { listPendingDeliveryImages } from '@/services/offlineImageQueueService';
+import { listPendingDeliveryNoteIds } from '@/services/offlineImageQueueService';
 import { ensureCooperativaLocalForCnpj, fetchCooperadosFromCloud, mergeCloudCooperadosIntoData } from "@/services/cooperadoCloudService";
 import { fetchNotasPedidoFromCloud, mergeCloudNotasIntoData, resolveCooperativaCnpj } from "@/services/notaPedidoCloudService";
 import { mergeContratosIntoData, mergeOperacionalIntoData } from "@/services/cooperativaSyncCloudService";
@@ -88,9 +88,9 @@ async function atualizarEntradaStaffLivre(user: Omit<User, "password">, ativa: (
   next = mergeContratosIntoData(next, contratos, coopId);
   if (!ativa()) throw new Error("Entrada cancelada.");
   // IndexedDB failure must not silently discard a queued delivery.
-  const images = await listPendingDeliveryImages();
+  const pendingImageNoteIds = await listPendingDeliveryNoteIds();
   const pendingIds = new Set([
-    ...images.filter(r => r.cooperativaId === coopId).map(r => r.notaPedidoId),
+    ...pendingImageNoteIds,
     ...listPendingEntregaPublish({ cnpj }).map(r => r.nota.id),
   ]);
   if (!ativa()) throw new Error("Entrada cancelada.");

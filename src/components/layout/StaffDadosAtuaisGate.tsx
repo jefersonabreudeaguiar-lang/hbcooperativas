@@ -14,7 +14,7 @@ function RedirecionarPrimeiroDia() {
   return null;
 }
 
-/** Gestão mantém a rota montada durante a atualização. Contabilidade depende da base confirmada. */
+/** A rota permanece montada; o aviso informa se a base foi confirmada na nuvem. */
 export function StaffDadosAtuaisGate({ user, children }: { user: Omit<User, "password">; children: ReactNode }) {
   const [status, setStatus] = useState<"carregando" | "pronto" | "erro">("carregando");
   const [tentativa, setTentativa] = useState(0);
@@ -29,7 +29,6 @@ export function StaffDadosAtuaisGate({ user, children }: { user: Omit<User, "pas
   }, [status]);
 
   useEffect(() => {
-    if (contador) return;
     const manual = (event: Event) => {
       event.preventDefault();
       atualizar();
@@ -41,7 +40,7 @@ export function StaffDadosAtuaisGate({ user, children }: { user: Omit<User, "pas
       window.removeEventListener(STAFF_ENTRADA_REFRESH_EVENT, manual);
       window.removeEventListener("online", conectado);
     };
-  }, [atualizar, contador, status]);
+  }, [atualizar, status]);
 
   useEffect(() => {
     let ativa = true;
@@ -91,11 +90,15 @@ export function StaffDadosAtuaisGate({ user, children }: { user: Omit<User, "pas
     return () => { watch.stop(); window.clearInterval(timer); window.removeEventListener('focus', check); window.removeEventListener('online', check); document.removeEventListener('visibilitychange', check); };
   }, [user.id, user.role, user.cooperativaCnpj, status]);
 
-  if (!contador) return <>
-    {status === "pronto" && <RedirecionarPrimeiroDia />}
+  return <>
+    {!contador && status === "pronto" && <RedirecionarPrimeiroDia />}
     <div className="empty:hidden">
       {status === "carregando" && <p role="status" className="mb-3 flex items-center gap-2 text-sm text-gray-600">
-        <RefreshCw size={14} className="animate-spin" aria-hidden /> Atualizando dados da cooperativa…
+        <RefreshCw size={14} className="animate-spin" aria-hidden />
+        {contador ? "Conferindo dados na nuvem. Os dados deste aparelho podem estar desatualizados." : "Atualizando dados da cooperativa…"}
+      </p>}
+      {contador && status === "pronto" && <p className="mb-4 text-xs text-gray-600" role="status">
+        Dados conferidos na nuvem{confirmedAt ? ` · ${new Date(confirmedAt).toLocaleString("pt-BR")}` : ""}
       </p>}
       {status === "erro" && <div role="status" className="mb-3 flex flex-wrap items-center gap-2 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">
         <span>{erro} O painel está mostrando os dados disponíveis neste aparelho.</span>
@@ -104,12 +107,4 @@ export function StaffDadosAtuaisGate({ user, children }: { user: Omit<User, "pas
     </div>
     {children}
   </>;
-
-  if (status === "pronto") return <><p className="mb-4 text-xs text-gray-600" role="status">Dados conferidos na nuvem{confirmedAt ? ` · ${new Date(confirmedAt).toLocaleString('pt-BR')}` : ''}</p>{children}</>;
-  return <section className="mx-auto mt-12 max-w-md rounded-2xl border bg-white p-8 text-center" aria-live="polite" aria-busy={status === "carregando"}>
-    <RefreshCw className={`mx-auto mb-4 text-green-700 ${status === "carregando" ? "animate-spin" : ""}`} size={28} aria-hidden />
-    <h1 className="text-lg font-semibold text-gray-900">{status === "carregando" ? "Buscando dados atualizados" : "Não foi possível atualizar"}</h1>
-    <p className="mt-2 text-sm text-gray-600">{status === "carregando" ? "Conferindo entregas, pagamentos, contratos e Livro Caixa na nuvem." : erro}</p>
-    {status === "erro" && <button type="button" className="mt-5 rounded-xl bg-green-700 px-5 py-3 font-medium text-white" onClick={atualizar}>Tentar novamente</button>}
-  </section>;
 }

@@ -5,7 +5,6 @@ import { usePathname } from "next/navigation";
 import { RefreshCw, Check } from "lucide-react";
 import { useSyncStatus } from "@/components/sync/CooperativaSyncProvider";
 import { requestStaffGestaoAtualizar } from "@/services/syncRequest";
-import { requestManualCooperadoReleaseUpgrade } from "@/lib/pwa/fetchOfficialClientRelease";
 import {
   COOPERADO_ATUALIZAR_MENSAGEM_AMOR,
   executarCooperadoAtualizarManual,
@@ -140,7 +139,6 @@ export function StaffAtualizarButton({ className }: { className?: string }) {
         if (busy || syncing) return;
         startedAtRef.current = Date.now();
         if (requestStaffGestaoAtualizar() === "sync") setBusy(true);
-        void requestManualCooperadoReleaseUpgrade();
       }}
       disabled={spinning}
       className={cn(
