@@ -1108,6 +1108,24 @@ export function saveStaffEntradaCloud(data: AppData, cnpj: string): { ok: true }
   return saved;
 }
 
+/** A consulta contábil aplica apenas à conta ainda ativa e não depende da cota do navegador. */
+export function aplicarEntradaContadorEmMemoria(
+  data: AppData, cnpj: string, userId: string,
+): boolean {
+  let session: Omit<User, "password"> | null;
+  try {
+    const raw = localStorage.getItem(SESSION_KEY);
+    session = raw ? JSON.parse(raw) : null;
+  } catch {
+    return false;
+  }
+  if (session?.role !== "contador" || session.active === false || session.id !== userId ||
+      normalizeCnpj(session.cooperativaCnpj ?? "") !== cnpj) return false;
+  memoryCache = data;
+  notify();
+  return true;
+}
+
 /** Dados em memória sem view de push pós-conferência (fila/UI não reexibe nota já conferida). */
 export function getDataOperationalTruth(): AppData {
   if (typeof window === "undefined") return emptyInitialData;

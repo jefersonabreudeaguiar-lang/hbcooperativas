@@ -1,6 +1,6 @@
 import type { User } from "@/types";
 import { secureApiFetch } from "@/lib/security/clientSession";
-import { getData, saveStaffEntradaCloud, staffEntradaEscritaOcupada } from "@/services/dataStore";
+import { aplicarEntradaContadorEmMemoria, getData, saveStaffEntradaCloud, staffEntradaEscritaOcupada } from "@/services/dataStore";
 import { iniciarStaffEntrada, aguardarEscritasStaff } from '@/lib/staff/staffEntradaCoordination';
 import { conferirEntradaStaffExistente, registrarEntradaStaffConferida } from '@/lib/staff/staffEntradaVerifiedCache';
 import { fetchCooperativaCloudRevision } from '@/services/cooperativaSyncRevisionService';
@@ -14,7 +14,8 @@ import { fetchNotasPedidoFromCloud, mergeCloudNotasIntoData, resolveCooperativaC
 import { mergeContratosIntoData, mergeOperacionalIntoData } from "@/services/cooperativaSyncCloudService";
 import { registrarCatalogoCloudLeitura } from "@/lib/staff/staffCatalogoCloudLeitura";
 import { resetResponsavelPainelIndexCache } from "@/services/responsavelPainelIndex";
-import { resolveGestaoCooperativaId } from "@/utils/cooperativa";
+import { findCooperativaByCnpj, resolveGestaoCooperativaId } from "@/utils/cooperativa";
+import { fetchCooperativaByCnpjFromCloud, mergeCooperativaIntoData } from "@/services/cooperativaCloudService";
 import type { ContratosSyncPayload, OperacionalSyncPayload } from "@/lib/supabase/cooperativaSyncStorage";
 import { aplicarSnapshotContadorCloud } from '@/lib/staff/contadorDadosCooperativa';
 import type { CooperativaCloudRevision } from '@/lib/performance/cooperadoEventDrivenSync';
@@ -34,6 +35,7 @@ export async function atualizarEntradaStaff(user: Omit<User, "password">, ativa:
   const release = iniciarStaffEntrada();
   try {
     await aguardarEscritasStaff(staffEntradaEscritaOcupada, ativa);
+    if (user.role === "contador") return await atualizarEntradaStaffLivre(user, ativa);
     const owner = user.cooperativaCnpj ? `${user.id}:${user.role}:${user.cooperativaCnpj}:${APP_BUILD_VERSION}` : '';
     let store: Storage | null = null;
     let cadastrosConsulta: ReturnType<typeof fetchCooperadosFromCloud> | undefined;
@@ -64,7 +66,11 @@ async function atualizarEntradaStaffLivre(user: Omit<User, "password">, ativa: (
   const current = getData();
   const cnpj = await resolveCooperativaCnpj(current, resolveGestaoCooperativaId(user, current), user);
   if (!cnpj || !ativa()) throw new Error("Não foi possível confirmar a cooperativa.");
-  const coopId = await ensureCooperativaLocalForCnpj(cnpj);
+  const contador = user.role === "contador";
+  const cooperativaContador = contador
+    ? findCooperativaByCnpj(current, cnpj) ?? await fetchCooperativaByCnpjFromCloud(cnpj)
+    : null;
+  const coopId = contador ? cooperativaContador?.id : await ensureCooperativaLocalForCnpj(cnpj);
   if (!coopId || !ativa()) throw new Error("Não foi possível confirmar a cooperativa.");
   const [cadastros, entregas, response] = await Promise.all([
     cadastrosConsulta ?? lerEntradaStaffComRetry("os cooperados", () => fetchCooperadosFromCloud(cnpj, { confirmarCompleta: true }), (r) => r.ok, ativa),
@@ -82,6 +88,25 @@ async function atualizarEntradaStaffLivre(user: Omit<User, "password">, ativa: (
   const contratos: ContratosSyncPayload = bundle.contratos ?? { updatedAt: bundle.operacional.updatedAt, instituicoes: [], produtosInstituicao: [] };
   // Só aplica a base após todas as leituras terem sido confirmadas. Nenhum push na entrada.
   const local = getData();
+  const revision = { operacionalUpdatedAt: bundle.operacional.updatedAt ?? null,
+    operationalResetVersion: bundle.operacional.operationalResetVersion ?? 0,
+    contratosUpdatedAt: bundle.contratos?.updatedAt ?? null, notasUpdatedAt: entregas.serverWatermark ?? null };
+  if (cooperativaContador) {
+    let next = mergeCloudCooperadosIntoData({
+      ...local,
+      cooperativas: mergeCooperativaIntoData(local.cooperativas, cooperativaContador),
+    }, cadastros.cooperados, cnpj, coopId);
+    next = mergeContratosIntoData(next, contratos, coopId);
+    next = aplicarSnapshotContadorCloud({
+      ...next,
+      notasPedido: entregas.notas.map(n => ({ ...n, cooperativaId: coopId })),
+    }, bundle.operacional, coopId);
+    if (!ativa() || !aplicarEntradaContadorEmMemoria(next, cnpj, user.id)) {
+      throw new Error("Sessão de auditoria alterada. Entre novamente.");
+    }
+    resetResponsavelPainelIndexCache();
+    return revision;
+  }
   let next = mergeCloudCooperadosIntoData(local, cadastros.cooperados, cnpj, coopId);
   next = mergeOperacionalIntoData(next, bundle.operacional, coopId, cadastros.cooperados, undefined, { forAuthoritativeCreditBase: true });
   next = mergeCloudNotasIntoData(next, entregas.notas, cnpj, { pruneStaleConferidas: true });
@@ -96,10 +121,6 @@ async function atualizarEntradaStaffLivre(user: Omit<User, "password">, ativa: (
   if (!ativa()) throw new Error("Entrada cancelada.");
   await aguardarEscritasStaff(staffEntradaEscritaOcupada, ativa, 10_000);
   const reconciled = reconciliarEntradaStaffCloud(getData(), next, bundle.operacional, entregas.notas, coopId, startedAt, pendingIds);
-  if (user.role === 'contador') {
-    // Accounting must inspect the saved ledger, not entries synthesized by the UI merge.
-    reconciled.data = aplicarSnapshotContadorCloud(reconciled.data, bundle.operacional, coopId);
-  }
   // Keep retired device-only copies recoverable; never upload them automatically.
   await guardarCopiasEntradaStaff(cnpj, reconciled.retired);
   if (!ativa()) throw new Error("Entrada cancelada.");
@@ -108,7 +129,5 @@ async function atualizarEntradaStaffLivre(user: Omit<User, "password">, ativa: (
   if (!saved.ok) throw new Error(saved.error);
   registrarCatalogoCloudLeitura(coopId, contratos);
   resetResponsavelPainelIndexCache();
-  return { operacionalUpdatedAt: bundle.operacional.updatedAt ?? null,
-    operationalResetVersion: bundle.operacional.operationalResetVersion ?? 0,
-    contratosUpdatedAt: bundle.contratos?.updatedAt ?? null, notasUpdatedAt: entregas.serverWatermark ?? null };
+  return revision;
 }
