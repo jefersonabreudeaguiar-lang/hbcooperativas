@@ -74,6 +74,7 @@ import { getRelatorioVotacoes } from "@/services/votacaoService";
 import {
   calcularConciliacaoMensal,
   getDemonstrativoPagamentosMes,
+  listMesesConciliacao,
 } from "@/services/conciliacaoMensalService";
 import {
   auditLogParaExportacao,
@@ -222,8 +223,9 @@ export default function RelatoriosPage() {
 
   const meses = useMemo(() => {
     if (!data) return [getCurrentMesReferencia()];
+    if (user?.role === "contador" && coopId) return listMesesConciliacao(data, coopId);
     return listMesesComLancamentos(data);
-  }, [data]);
+  }, [data, coopId, user?.role]);
 
   const relatoriosVisiveis = useMemo(
     () => RELATORIOS.filter((r) => relatorioVisivel(user?.role, r)),

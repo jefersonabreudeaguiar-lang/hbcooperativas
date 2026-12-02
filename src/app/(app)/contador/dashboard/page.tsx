@@ -10,7 +10,7 @@ import {
   ShieldCheck,
   Wallet,
 } from "lucide-react";
-import { useAppData } from "@/hooks/useAppData";
+import { useStaffPanelAppData } from "@/hooks/useCooperadoPanelAppData";
 import { usePermissions } from "@/hooks/usePermissions";
 import { ContadorAccessGuard } from "@/components/contador/ContadorAccessGuard";
 import { PageHeader, DataTable } from "@/components/ui/Table";
@@ -32,7 +32,7 @@ import { formatCurrency, formatMesReferencia, getCurrentMesReferencia } from "@/
 import { getCooperativaById } from "@/utils/cooperativa";
 
 export default function ContadorDashboardPage() {
-  const data = useAppData();
+  const data = useStaffPanelAppData(true, ["shell", "notas", "financeiro", "operacional"]);
   const { user, coopId } = usePermissions();
   const [mes, setMes] = useState(getCurrentMesReferencia());
 

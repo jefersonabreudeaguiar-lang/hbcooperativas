@@ -32,10 +32,11 @@ export async function lerEntradaStaffComRetry<T>(nome: string, ler: () => Promis
 }
 
 export async function atualizarEntradaStaff(user: Omit<User, "password">, ativa: () => boolean): Promise<CooperativaCloudRevision> {
+  // A auditoria lê e aplica a base em memória, sem disputar a fila de escrita da gestão.
+  if (user.role === "contador") return atualizarEntradaStaffLivre(user, ativa);
   const release = iniciarStaffEntrada();
   try {
     await aguardarEscritasStaff(staffEntradaEscritaOcupada, ativa);
-    if (user.role === "contador") return await atualizarEntradaStaffLivre(user, ativa);
     const owner = user.cooperativaCnpj ? `${user.id}:${user.role}:${user.cooperativaCnpj}:${APP_BUILD_VERSION}` : '';
     let store: Storage | null = null;
     let cadastrosConsulta: ReturnType<typeof fetchCooperadosFromCloud> | undefined;

@@ -95,16 +95,20 @@ export function StaffDadosAtuaisGate({ user, children }: { user: Omit<User, "pas
     <div className="empty:hidden">
       {status === "carregando" && <p role="status" className="mb-3 flex items-center gap-2 text-sm text-gray-600">
         <RefreshCw size={14} className="animate-spin" aria-hidden />
-        {contador ? "Conferindo dados na nuvem. Os dados deste aparelho podem estar desatualizados." : "Atualizando dados da cooperativa…"}
+        {contador
+          ? confirmedAt ? "Atualizando a última consulta confirmada…" : "Carregando os dados da cooperativa na nuvem…"
+          : "Atualizando dados da cooperativa…"}
       </p>}
       {contador && status === "pronto" && <p className="mb-4 text-xs text-gray-600" role="status">
         Dados conferidos na nuvem{confirmedAt ? ` · ${new Date(confirmedAt).toLocaleString("pt-BR")}` : ""}
       </p>}
       {status === "erro" && <div role="status" className="mb-3 flex flex-wrap items-center gap-2 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">
-        <span>{erro} O painel está mostrando os dados disponíveis neste aparelho.</span>
+        <span>{erro} {contador
+          ? confirmedAt ? "O painel exibe a última consulta confirmada." : "Os dados da cooperativa ainda não foram carregados."
+          : "O painel está mostrando os dados disponíveis neste aparelho."}</span>
         <button type="button" onClick={atualizar} className="font-semibold underline">Tentar novamente</button>
       </div>}
     </div>
-    {children}
+    {(!contador || confirmedAt !== null) && children}
   </>;
 }

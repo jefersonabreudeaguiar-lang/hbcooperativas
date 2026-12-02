@@ -15,8 +15,8 @@ const render = (role: User["role"]) => renderToStaticMarkup(
 
 assert.match(render("responsavel"), /Painel disponível/);
 assert.match(render("tesoureiro"), /Atualizando dados da cooperativa/);
-assert.match(render("contador"), /Painel disponível/);
-assert.match(render("contador"), /podem estar desatualizados/);
+assert.doesNotMatch(render("contador"), /Painel disponível/);
+assert.match(render("contador"), /Carregando os dados da cooperativa na nuvem/);
 assert.doesNotMatch(render("contador"), /Dados conferidos na nuvem/);
 const botao = readFileSync("src/components/sync/SyncStatusChip.tsx", "utf8");
 assert.doesNotMatch(botao, /requestManualCooperadoReleaseUpgrade/);
@@ -29,4 +29,4 @@ try {
 } finally {
   Reflect.deleteProperty(globalThis, "window");
 }
-console.log("OK — gestão e contador abrem sem bloquear a rota; atualização sem recarregar o app");
+console.log("OK — gestão abre imediatamente e contador aguarda confirmação antes de exibir relatórios");
