@@ -52,7 +52,10 @@ function persistDomainRevisionsShardHint(): void {
   }
 }
 
-export function touchAppDataDomains(domains: Iterable<AppDataNotifyDomain>): void {
+export function touchAppDataDomains(
+  domains: Iterable<AppDataNotifyDomain>,
+  { persist = true }: { persist?: boolean } = {},
+): void {
   const touched = new Set<AppDataNotifyDomain>();
   for (const d of domains) touched.add(d);
   if (!touched.size) return;
@@ -60,7 +63,7 @@ export function touchAppDataDomains(domains: Iterable<AppDataNotifyDomain>): voi
     domainRevision[d] += 1;
     notifyDomain(d);
   }
-  persistDomainRevisionsShardHint();
+  if (persist) persistDomainRevisionsShardHint();
 }
 
 function arrayTouched<T>(before: T[] | undefined, after: T[] | undefined): boolean {

@@ -15,7 +15,7 @@ import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
 import { PixQrModal } from "@/components/pix/PixQrModal";
 import { useAuth } from "@/modules/auth/AuthProvider";
-import { useAppData } from "@/hooks/useAppData";
+import { useAppDataSnapshotForDomains } from "@/hooks/useAppData";
 import { getData, updateData, updateDataSafe } from "@/services/dataStore";
 import {
   ensureCobrancaPeriodoAtualSaas,
@@ -37,7 +37,7 @@ import { PROPRIETARIO_APP } from "@/config/contratoServicoApp";
  */
 export function CobrancaSaasPainel() {
   const { user } = useAuth();
-  const data = useAppData();
+  const data = useAppDataSnapshotForDomains(["shell"]);
   const [pixOpen, setPixOpen] = useState(false);
   const [copiedBoleto, setCopiedBoleto] = useState(false);
   const [busy, setBusy] = useState(false);

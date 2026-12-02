@@ -185,6 +185,7 @@ function BrandHeader({ compact = false }: { compact?: boolean }) {
 
 export function Sidebar({ mobile = false, onClose }: { mobile?: boolean; onClose?: () => void }) {
   const pathname = usePathname();
+  const router = useRouter();
   const { logout } = useAuth();
   const shell = useAppShellNavigationContext();
   if (!shell) return null;
@@ -209,11 +210,14 @@ export function Sidebar({ mobile = false, onClose }: { mobile?: boolean; onClose
       <nav className="flex-1 overflow-y-auto py-4 px-3 space-y-1">
         {menuItems.map((item) => {
           const active = pathname === item.href || (item.href !== "/dashboard" && pathname.startsWith(item.href));
+          const prefetchOnIntent = staffUser && !active ? () => router.prefetch(item.href) : undefined;
           return (
             <Link
               key={item.href}
               href={item.href}
               prefetch={staffUser ? false : shouldPrefetchHbCreditNav(item.href)}
+              onMouseEnter={prefetchOnIntent}
+              onFocus={prefetchOnIntent}
               onClick={() => onClose?.()}
               scroll={false}
               aria-current={active ? "page" : undefined}
@@ -645,7 +649,7 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
           </CooperadoPostDeployGate>
         )
       : navUser && (staffPainelUi || navUser.role === "responsavel" || navUser.role === "tesoureiro" || navUser.role === "contador")
-        ? <StaffDadosAtuaisGate key={`${navUser.id}:${navUser.role}:${navUser.cooperativaCnpj ?? navUser.cooperativaId}`} user={navUser}><CobrancaSaasPainel />{routePanels}</StaffDadosAtuaisGate>
+        ? <StaffDadosAtuaisGate key={`${navUser.id}:${navUser.role}:${navUser.cooperativaCnpj ?? navUser.cooperativaId}`} user={navUser}>{navUser.role !== "contador" && <CobrancaSaasPainel />}{routePanels}</StaffDadosAtuaisGate>
         : navUser ? <><CobrancaSaasPainel />{routePanels}</> : <div role="status" className="p-8 text-sm text-gray-600">Preparando seu painel…</div>;
 
   return (

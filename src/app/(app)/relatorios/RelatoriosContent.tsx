@@ -172,6 +172,13 @@ export default function RelatoriosPage() {
   const [urlSynced, setUrlSynced] = useState(false);
   const tipoAnteriorRef = useRef<string>("");
 
+  const mesesEmAberto = useMemo(
+    () => data && RELATORIOS_MESES_MULTIPLOS.has(tipo)
+      ? listarMesesComDebitoCooperativa(data, coopId)
+      : [],
+    [data, coopId, tipo],
+  );
+
   const relatorioUsaContaCoop =
     tipo === "pagar_cooperado" || tipo === "resumo_financeiro_aberto";
 
@@ -183,10 +190,9 @@ export default function RelatoriosPage() {
 
   const aplicarPadraoEntregasPorItensEmAberto = useCallback(() => {
     if (!data) return;
-    const mesesAberto = listarMesesComDebitoCooperativa(data, coopId);
-    setMesesEntregasItens(mesesAberto.length > 0 ? mesesAberto : [mes]);
+    setMesesEntregasItens(mesesEmAberto.length > 0 ? mesesEmAberto : [mes]);
     setApenasPendenteItens(true);
-  }, [data, coopId, mes]);
+  }, [data, mesesEmAberto, mes]);
 
   const syncRelatorioUrl = useCallback(
     (nextTipo: string, nextMes: string, nextMesesItens?: string[], nextPendenteItens?: boolean) => {
@@ -200,9 +206,12 @@ export default function RelatoriosPage() {
       if (RELATORIOS_MESES_MULTIPLOS.has(nextTipo) && nextPendenteItens) {
         params.set("pendente", "1");
       }
-      router.replace(`/relatorios?${params.toString()}`, { scroll: false });
+      const search = `?${params.toString()}`;
+      if (window.location.pathname === "/relatorios" && window.location.search !== search) {
+        window.history.replaceState(null, "", search);
+      }
     },
-    [router]
+    []
   );
 
   useEffect(() => {
@@ -237,7 +246,7 @@ export default function RelatoriosPage() {
   }, [relatoriosVisiveis, tipo]);
 
   useEffect(() => {
-    if (!data || urlSynced) return;
+    if (!data || !user || urlSynced) return;
     const qTipo = searchParams.get("tipo");
     const qMes = searchParams.get("mes");
     const qMeses = searchParams.get("meses");
@@ -266,7 +275,7 @@ export default function RelatoriosPage() {
     }
     if (qPendente === "1") setApenasPendenteItens(true);
     setUrlSynced(true);
-  }, [data, searchParams, relatoriosVisiveis, urlSynced, coopId]);
+  }, [data, user, searchParams, relatoriosVisiveis, urlSynced, coopId]);
 
   useEffect(() => {
     if (!urlSynced) return;
@@ -297,18 +306,11 @@ export default function RelatoriosPage() {
 
   const mesesEntregasItensEfetivos = useMemo(() => {
     if (mesesEntregasItens.length > 0) return [...mesesEntregasItens].sort();
-    if (data && RELATORIOS_MESES_MULTIPLOS.has(tipo)) {
-      const abertos = listarMesesComDebitoCooperativa(data, coopId);
-      if (abertos.length > 0) return abertos;
-    }
+    if (mesesEmAberto.length > 0) return mesesEmAberto;
     return [mes];
-  }, [mesesEntregasItens, mes, data, coopId, tipo]);
+  }, [mesesEntregasItens, mes, mesesEmAberto]);
 
-  const mesesEntregasItensOpcoes = useMemo(() => {
-    if (!data) return meses;
-    const abertos = listarMesesComDebitoCooperativa(data, coopId);
-    return abertos.length > 0 ? abertos : meses;
-  }, [data, coopId, meses]);
+  const mesesEntregasItensOpcoes = mesesEmAberto.length > 0 ? mesesEmAberto : meses;
 
   const tituloRelatorio = RELATORIOS.find((r) => r.id === tipo)?.label ?? "Relatório";
 
@@ -952,7 +954,7 @@ export default function RelatoriosPage() {
     setModalEmissao("print");
   };
 
-  if (!data || !user) return <PageSkeleton />;
+  if (!data || !user || !urlSynced) return <PageSkeleton />;
   if (!check("relatorios", "view")) return null;
   if (tipo === "extrato_anual") {
     return coopId ? <ExtratoAnualCooperadoPanel data={data} coopId={coopId} role={user.role}

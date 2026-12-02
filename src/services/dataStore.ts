@@ -1121,7 +1121,9 @@ export function aplicarEntradaContadorEmMemoria(
   }
   if (session?.role !== "contador" || session.active === false || session.id !== userId ||
       normalizeCnpj(session.cooperativaCnpj ?? "") !== cnpj) return false;
+  const previous = memoryCache ?? emptyInitialData;
   memoryCache = data;
+  touchAppDataDomains(inferAppDataDomainsTouched(previous, data), { persist: false });
   notify();
   return true;
 }

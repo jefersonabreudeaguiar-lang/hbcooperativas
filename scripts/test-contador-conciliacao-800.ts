@@ -22,7 +22,7 @@ async function main() {
     livroCaixa: [entry('pg_caixa_p1', 'pagamento_cooperado', 100, 'debito'), entry('pg_taxa_p1', 'taxa_cooperativa', 5), entry('pg_mensficha_p1', 'mensalidade_ficha', 10),
       entry('pg_desc_p1_0_conta_coop', 'desconto_ficha', 15), entry('pg_desc_p1_1_cota', 'desconto_ficha', 5), entry('pg_desc_p1_2_manual', 'desconto_ficha', 5),
       { ...entry('pg_caixa_foreign', 'pagamento_cooperado', 9999, 'debito'), cooperativaId: 'b' }],
-    mensalidades: [{ id: 'foreign-m', cooperadoId: 'm2', mesReferencia: '2026-12', status: 'paga', valor: 9999 }],
+    mensalidades: [{ id: 'foreign-m', cooperadoId: 'm2', mesReferencia: '2025-12', status: 'paga', valor: 9999 }],
   } as unknown as AppData;
   const original = JSON.stringify(data);
   const result = calcularConciliacaoMensal(data, '2026-11', 'a');
@@ -32,7 +32,7 @@ async function main() {
   assert.equal(calcularConciliacaoMensal(data, '2026-10', 'a').kpis.totalPagoCooperados, 0, 'cash receipt is not repeated in delivery competence');
   assert.equal(getDemonstrativoPagamentosMes(data, '2026-11', 'a').filter(p => p.status === 'confirmado').length, 1);
   assert.equal(getDemonstrativoPagamentosMes(data, '2026-10', 'a').length, 0);
-  assert.ok(!listMesesConciliacao(data, 'a').includes('2026-12'), 'other tenant month is excluded');
+  assert.ok(!listMesesConciliacao(data, 'a').includes('2025-12'), 'other tenant month is excluded');
   const missing = { ...data, livroCaixa: [] };
   assert.equal(calcularConciliacaoMensal(missing, '2026-11', 'a').linhas.find(l => l.id === 'pagamentos_caixa')?.status, 'divergencia');
   assert.equal(missing.livroCaixa.length, 0, 'read does not manufacture missing ledger records');

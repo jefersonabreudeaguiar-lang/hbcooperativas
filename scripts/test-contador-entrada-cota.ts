@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { aplicarEntradaContadorEmMemoria, getDataOperationalTruth } from "../src/services/dataStore";
 import { emptyInitialData } from "../src/mock/data";
+import { subscribeAppDataDomain } from "../src/lib/performance/appDataDomainNotify";
 import type { AppData } from "../src/types";
 
 const cnpj = "62351750000165";
@@ -17,6 +18,11 @@ const storage = {
 Object.defineProperty(globalThis, "window", { configurable: true, value: new EventTarget() });
 Object.defineProperty(globalThis, "localStorage", { configurable: true, value: storage });
 
+let valorNotificado: number | undefined;
+const unsubscribe = subscribeAppDataDomain("financeiro", () => {
+  valorNotificado = getDataOperationalTruth().fichaCorrida[0]?.valorBruto;
+});
+
 try {
   const data = {
     ...emptyInitialData,
@@ -24,12 +30,14 @@ try {
   } as AppData;
   assert.equal(aplicarEntradaContadorEmMemoria(data, cnpj, userId), true);
   assert.equal(getDataOperationalTruth().fichaCorrida[0]?.valorBruto, 125);
+  assert.equal(valorNotificado, 125);
   assert.equal(gravacoes, 0);
   assert.equal(aplicarEntradaContadorEmMemoria(emptyInitialData, "11222333000181", userId), false);
   session = { ...session, active: false };
   assert.equal(aplicarEntradaContadorEmMemoria(emptyInitialData, cnpj, userId), false);
   assert.equal(getDataOperationalTruth(), data);
 } finally {
+  unsubscribe();
   Reflect.deleteProperty(globalThis, "localStorage");
   Reflect.deleteProperty(globalThis, "window");
 }
