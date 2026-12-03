@@ -13,7 +13,7 @@ export function labelUnidade(unidade: string): string {
   return UNIDADES_MEDIDA.find((u) => u.value === unidade)?.label ?? unidade;
 }
 
-export function normalizarUnidade(unidade: string): ProdutoUnidade {
+export function reconhecerUnidade(unidade: string): ProdutoUnidade | undefined {
   const u = unidade.trim().toLowerCase();
   if (u === "kg" || u === "quilo" || u === "quilos") return "kg";
   if (u === "un" || u === "und" || u === "unidade" || u === "unidades") return "un";
@@ -22,5 +22,9 @@ export function normalizarUnidade(unidade: string): ProdutoUnidade {
   if (u === "lt" || u === "l" || u === "litro" || u === "litros" || u === "ltr") return "lt";
   if (u === "km" || u === "quilometro" || u === "quilômetro" || u === "quilometros" || u === "quilômetros")
     return "km";
-  return "kg";
+  return undefined;
+}
+
+export function normalizarUnidade(unidade: string): ProdutoUnidade {
+  return reconhecerUnidade(unidade) ?? "kg";
 }

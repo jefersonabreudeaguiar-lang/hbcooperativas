@@ -594,7 +594,7 @@ export default function RelatoriosPage() {
           coopId,
           cooperadoId || undefined
         );
-        headers = ["Cooperado", "CPF/CNPJ", "Período", "Produto", "Qtd", "Unidade", "Valor unit.", "Valor", "Líquido coop."];
+        headers = ["Cooperado", "CPF/CNPJ", "Período", "Produto", "Qtd", "Unidade", "Preço médio", "Valor", "Líquido coop."];
         for (const linha of r.linhas) {
           for (const item of linha.itens) {
             rows.push([
@@ -604,7 +604,7 @@ export default function RelatoriosPage() {
               item.produtoNome,
               String(item.quantidade),
               item.unidade,
-              String(item.precoUnitario),
+              String(Number(item.precoUnitario.toFixed(6))),
               String(item.valorBruto),
               String(linha.valorLiquido),
             ]);
@@ -1194,7 +1194,7 @@ export default function RelatoriosPage() {
                   <DataTable
                     data={linha.itens.map((item, idx) => ({
                       ...item,
-                      id: item.produtoInstituicaoId || String(idx),
+                      id: String(idx),
                     }))}
                     keyField="id"
                     emptyMessage="Sem itens."
@@ -1206,7 +1206,7 @@ export default function RelatoriosPage() {
                         render: (i) =>
                           `${i.quantidade.toLocaleString("pt-BR")} ${labelUnidade(i.unidade) || i.unidade}`,
                       },
-                      { key: "unit", label: "Preço unit.", render: (i) => formatCurrency(i.precoUnitario) },
+                      { key: "unit", label: "Preço médio", render: (i) => formatCurrency(i.precoUnitario) },
                       { key: "total", label: "Valor", render: (i) => formatCurrency(i.valorBruto) },
                     ]}
                   />
