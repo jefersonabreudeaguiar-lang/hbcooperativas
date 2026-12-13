@@ -26,6 +26,23 @@ export function caminhoEnvioHomologacao(cnpj: string, referencia: string) {
   return `${cnpj}/faturamento-homologacao/envios/${referencia}.json`;
 }
 
+export function documentoDestinatarioNfe(dados: Record<string, unknown>) {
+  const cpf = typeof dados.cpf_destinatario === "string" ? dados.cpf_destinatario.replace(/\D/g, "") : "";
+  const cnpj = typeof dados.cnpj_destinatario === "string" ? dados.cnpj_destinatario.replace(/\D/g, "") : "";
+  if (cpf && cnpj) return null;
+  if (/^\d{11}$/.test(cpf)) return cpf;
+  return /^\d{14}$/.test(cnpj) ? cnpj : null;
+}
+
+export async function recuperarDestinatarioEnvioHomologacao(supabase: SupabaseClient, cnpj: string, referencia: string) {
+  const { data, error } = await supabase.storage.from("hb-cooperativa-sync").download(caminhoEnvioHomologacao(cnpj, referencia));
+  if (error || !data) return null;
+  const registro = JSON.parse(await data.text());
+  const documento = registro?.documentoDestinatario;
+  return registro?.referencia === referencia && typeof documento === "string" && /^(\d{11}|\d{14})$/.test(documento)
+    ? documento : null;
+}
+
 export async function reservarEntregasHomologacao(
   supabase: SupabaseClient, identidade: IdentidadeEnvio, referencia: string,
 ) {
@@ -63,6 +80,7 @@ export async function registrarEEnviarNfeHomologacao(
   const { error } = await bucket.upload(caminho,
     JSON.stringify({ referencia, operacao, reservadoEm: new Date().toISOString(),
       nomeContraparte: identidade.nomeContraparte?.trim().slice(0, 160) || undefined,
+      documentoDestinatario: documentoDestinatarioNfe(dadosFiscais) ?? undefined,
       valorTotal: typeof dadosFiscais.valor_total === "number" ? dadosFiscais.valor_total : undefined }),
     { contentType: "application/json", upsert: false },
   );

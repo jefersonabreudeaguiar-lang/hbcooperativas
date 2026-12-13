@@ -26,6 +26,7 @@ type LinhaLote = ReturnType<typeof resumirEntradasPorCooperado>[number];
 type ContadorFiscal = { id: string; name: string; email: string; autorizada: boolean };
 type ResultadoConferencia = { escopo: string; ok: boolean; mensagem: string; pendencias?: string[];
   codigo?: string; liberada?: boolean; assinaturaPrevia?: string; dataConferida?: string; usarPerfisHomologacao?: boolean;
+  documentoDestinatario?: string;
   rascunhoFiscal?: { previaIbsCbs?: { pendencias: string[]; totais: { ibsCentavos: number; cbsCentavos: number } | null } } };
 
 export default function FaturamentoHomologacao({ cadastroHabilitado, producao = false, servicoDisponivel, arquivoDisponivel }: {
@@ -283,7 +284,11 @@ export default function FaturamentoHomologacao({ cadastroHabilitado, producao = 
         let divergencias;
         try {
           xml = lerModeloXmlNfe(dados.xml, emissor.cnpj);
-          divergencias = divergenciasXmlAutorizado(xml, { ambiente: "2", operacao: tipo, documento,
+          const documentoEsperado = dados.documentoDestinatario ?? retornoFiscal?.documentoDestinatario;
+          if (typeof documentoEsperado !== "string" || !/^(\d{11}|\d{14})$/.test(documentoEsperado)) {
+            throw Error("XML recuperado. O envio antigo não tem destinatário gravado. Prepare a prévia de homologação para comparar.");
+          }
+          divergencias = divergenciasXmlAutorizado(xml, { ambiente: "2", operacao: tipo, documento: documentoEsperado,
             totalCentavos: rascunho.totalCentavos, itens: rascunho.itens,
             tributos: retornoFiscal?.rascunhoFiscal?.previaIbsCbs?.totais });
         } catch (erro) {
@@ -294,8 +299,9 @@ export default function FaturamentoHomologacao({ cadastroHabilitado, producao = 
         const corresponde = divergencias.length === 0;
         const tributos = xml.valorIbs !== null && xml.valorCbs !== null
           ? " IBS " + formatCurrency(xml.valorIbs) + " e CBS " + formatCurrency(xml.valorCbs) + "." : "";
+        const conferidoCom = dados.documentoDestinatario ? "" : " Destinatário comparado com a prévia atual de homologação.";
         exibir({ escopo: escopoNuvem, ok: corresponde, mensagem: corresponde
-          ? "XML autorizado conferido. NF-e " + xml.numero + " · " + formatCurrency(xml.valorProdutos!) + "." + tributos
+          ? "XML autorizado conferido. NF-e " + xml.numero + " · " + formatCurrency(xml.valorProdutos!) + "." + tributos + conferidoCom
           : "O XML autorizado diverge dos dados conferidos. Revise " + divergencias.join(", ") + "." });
         return;
       }
@@ -309,6 +315,7 @@ export default function FaturamentoHomologacao({ cadastroHabilitado, producao = 
         liberada: dados.liberada === true,
         assinaturaPrevia: typeof dados.assinaturaPrevia === "string" ? dados.assinaturaPrevia : undefined,
         dataConferida: dados.dataConferida ?? dados.rascunhoFiscal?.dadosNfe?.data_emissao,
+        documentoDestinatario: typeof dados.documentoDestinatario === "string" ? dados.documentoDestinatario : undefined,
         usarPerfisHomologacao: prepararEnvioHomologacao ? usarPerfis : undefined,
         rascunhoFiscal: resposta.ok ? dados.rascunhoFiscal : undefined,
       };
@@ -706,6 +713,7 @@ export default function FaturamentoHomologacao({ cadastroHabilitado, producao = 
         <p className="text-sm text-gray-600">A nota usa os valores das entregas simuladas selecionadas e o destinatário de homologação.</p>
         {!retornoEnvio && !retornoFiscal?.assinaturaPrevia && <Button disabled={conferindoNuvem}
           onClick={() => conferirNaNuvem(false, false, false, false, true)}>Preparar prévia de homologação</Button>}
+        {retornoFiscal?.documentoDestinatario && <p className="text-sm">Documento do destinatário da prévia {retornoFiscal.documentoDestinatario}</p>}
         {!retornoEnvio && retornoFiscal?.assinaturaPrevia && <label className="flex items-center gap-2 text-sm">
           <input type="checkbox" checked={confirmacaoOficial === retornoFiscal.assinaturaPrevia}
             onChange={event => setConfirmacaoOficial(event.target.checked ? retornoFiscal.assinaturaPrevia ?? "" : "")} />
@@ -716,7 +724,7 @@ export default function FaturamentoHomologacao({ cadastroHabilitado, producao = 
           {retornoEnvio ? "Consultar NF-e das entregas" : "Transmitir NF-e das entregas em homologação"}
         </Button>
         {retornoEnvio && <p role={retornoEnvio.ok ? "status" : "alert"}>{retornoEnvio.mensagem}</p>}
-        {retornoEnvio?.ok && <Button variant="secondary" disabled={conferindoNuvem} onClick={() => conferirNaNuvem(true, false, true)}>
+        {(retornoEnvio?.ok || retornoFiscal?.assinaturaPrevia) && <Button variant="secondary" disabled={conferindoNuvem} onClick={() => conferirNaNuvem(true, false, true)}>
           Conferir XML autorizado
         </Button>}
         {retornoXmlAutorizado && <p role={retornoXmlAutorizado.ok ? "status" : "alert"}>{retornoXmlAutorizado.mensagem}</p>}

@@ -7,7 +7,7 @@ import { identificarItensRascunho, listarEntregasEntrada, listarEntregasFaturave
 import { aplicarPerfisNaNotaPiloto, cnpjPilotoNfe, exigePerfilNoPiloto, montarNotaPilotoDasEntregas, selecaoPilotoNfe } from "@/lib/faturamento/pilotoNfe";
 import { obterCredencialHomologacaoFocus } from "@/lib/faturamento/cadastroFiscalFocus";
 import { criarFocusHomologacao } from "@/lib/faturamento/focusHomologacao";
-import { referenciaEnvioHomologacao, registrarEEnviarNfeHomologacao, reservarEntregasHomologacao } from "@/lib/faturamento/registroEnvioHomologacao";
+import { documentoDestinatarioNfe, recuperarDestinatarioEnvioHomologacao, referenciaEnvioHomologacao, registrarEEnviarNfeHomologacao, reservarEntregasHomologacao } from "@/lib/faturamento/registroEnvioHomologacao";
 import { buscarContraparte, prepararRascunhoComPerfis } from "@/lib/faturamento/perfisFiscaisStorage";
 import { montarDadosNfe } from "@/lib/faturamento/dadosNfe";
 import { obterOuArquivarDocumento } from "@/lib/faturamento/arquivoHomologacao";
@@ -236,9 +236,11 @@ export async function POST(request: Request) {
         return responder(409, { mensagem: "Prepare a prévia de homologação antes de transmitir." });
       }
       payload = { ...payload, data_emissao: data };
+      const documentoDestinatario = documentoDestinatarioNfe(payload);
+      if (!documentoDestinatario) return responder(409, { mensagem: "Confira o destinatário da prévia antes de transmitir." });
       const codigo = "homologacao:" + identificarPrimeiraEmissao(identidade, { ...payload, nomeContraparte });
       if (prepararEnvioHomologacao) {
-        return responder(200, { dataConferida: data, assinaturaPrevia: assinarPreviaNfe(codigo, session.sub, master),
+        return responder(200, { dataConferida: data, assinaturaPrevia: assinarPreviaNfe(codigo, session.sub, master), documentoDestinatario,
           mensagem: "Prévia de homologação pronta. Confira os dados antes de autorizar o envio de teste." });
       }
       if (!previaNfeConfirmada(body?.assinaturaPrevia, codigo, session.sub, master)) {
@@ -281,7 +283,8 @@ export async function POST(request: Request) {
           const arquivo = await obterOuArquivarDocumento(supabase, cnpj, referencia, "xml",
             () => focus.obterXmlOriginal(caminhoXml));
           if (!arquivo) return responder(409, { mensagem: "XML autorizado ainda indisponível." });
-          return responder(200, { xml: await arquivo.text() });
+          const documentoDestinatario = await recuperarDestinatarioEnvioHomologacao(supabase, cnpj, referencia);
+          return responder(200, { xml: await arquivo.text(), documentoDestinatario });
         } catch {
           return responder(502, { mensagem: "Não foi possível recuperar o XML autorizado da Focus." });
         }

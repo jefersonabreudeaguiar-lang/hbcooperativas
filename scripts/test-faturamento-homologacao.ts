@@ -20,7 +20,7 @@ import { atualizarNumeracaoFiscalFocus, obterCredencialFocus } from "../src/lib/
 import { divergenciasXmlAutorizado } from "../src/lib/faturamento/modeloXmlNfe";
 import { obterOuArquivarDocumento } from "../src/lib/faturamento/arquivoHomologacao";
 import { conferirNotaExterna } from "../src/lib/faturamento/notaExterna";
-import { referenciaEnvioHomologacao, registrarEEnviarNfeHomologacao } from "../src/lib/faturamento/registroEnvioHomologacao";
+import { documentoDestinatarioNfe, referenciaEnvioHomologacao, registrarEEnviarNfeHomologacao } from "../src/lib/faturamento/registroEnvioHomologacao";
 import { aplicarPerfisNaNotaPiloto, montarNotaPiloto, montarNotaPilotoDasEntregas, selecaoPilotoNfe } from "../src/lib/faturamento/pilotoNfe";
 import { POST as postarPiloto } from "../src/app/api/faturamento/piloto/route";
 import { POST as postarConferencia } from "../src/app/api/faturamento/conferencia/route";
@@ -35,6 +35,9 @@ function el(nome: string, conteudo: string | Element[], id?: string): Element {
 }
 const cnpjXml = "62351750000165";
 const chave = "152612" + cnpjXml + "550010000000741300000074";
+assert.equal(documentoDestinatarioNfe({ cpf_destinatario: "123.456.789-09" }), "12345678909");
+assert.equal(documentoDestinatarioNfe({ cnpj_destinatario: "99.999.999/0001-91" }), "99999999000191");
+assert.equal(documentoDestinatarioNfe({ cpf_destinatario: "12345678909", cnpj_destinatario: "99999999000191" }), null);
 const assinaturaFiscal = assinarPreviaNfe("homologacao:nota-original", "operador-1", "segredo-ficticio");
 assert.equal(previaNfeConfirmada(assinaturaFiscal, "homologacao:nota-original", "operador-1", "segredo-ficticio"), true);
 assert.equal(previaNfeConfirmada(assinaturaFiscal, "homologacao:nota-alterada", "operador-1", "segredo-ficticio"), false);
@@ -477,6 +480,7 @@ async function testarOperacoesFicticias() {
     const esperado = { ambiente: "2" as const, operacao, documento: dados.documento, totalCentavos: 6250,
       itens: rascunho.itens, tributos: { ibsCentavos: 7, cbsCentavos: 57 } };
     assert.deepEqual(divergenciasXmlAutorizado(modeloSimulado, esperado), []);
+    assert.deepEqual(divergenciasXmlAutorizado(modeloSimulado, { ...esperado, documento: "99999999000191" }), ["destinatário"]);
     assert.deepEqual(divergenciasXmlAutorizado({ ...modeloSimulado, valorIbs: 0.06, valorCbs: null }, esperado), ["IBS", "CBS"]);
     assert.deepEqual(compararItensXml(rascunho.itens, linhasXml), []);
     const divergentes = linhasXml.map(item => item.produto === "Couve" ? { ...item, unidade: "KG" } : item);
