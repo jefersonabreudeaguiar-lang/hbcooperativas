@@ -366,6 +366,7 @@ const PARCEIRO_MENU: { href: string; label: string; resource: Resource }[] = [
 
 const CONTADOR_MENU: { href: string; label: string; resource: Resource }[] = [
   { href: "/contador/dashboard", label: "Painel contador", resource: "contador" },
+  { href: "/faturamento", label: "NFe Coop", resource: "relatorios" },
   { href: "/relatorios?tipo=conciliacao_mensal", label: "Conciliação", resource: "contador" },
   { href: "/relatorios?tipo=trilha_auditoria", label: "Trilha de auditoria", resource: "contador" },
   { href: "/contador/parecer", label: "Parecer contábil", resource: "contador" },
@@ -416,6 +417,7 @@ const DIRETORIA_MENU: { href: string; label: string; resource: Resource }[] = [
   { href: "/veiculos", label: "Veículos", resource: "veiculos" },
   { href: "/relatorios", label: "Relatórios", resource: "relatorios" },
   { href: "/fechamento-mensal", label: "Fechamento mensal", resource: "fechamento" },
+  { href: "/faturamento", label: "NFe Coop", resource: "relatorios" },
   { href: "/contador/dashboard", label: "Central do contador", resource: "contador" },
 ];
 
@@ -434,6 +436,7 @@ const RESPONSAVEL_HREFS = [
   "/reclamacoes",
   "/relatorios",
   "/fechamento-mensal",
+  "/faturamento",
   "/conta-coop",
 ];
 
@@ -579,7 +582,7 @@ export function getMenuItems(
     return filterMenuForUser(adminItems, user);
   }
 
-  let source = DIRETORIA_MENU;
+  let source = DIRETORIA_MENU.filter((item) => item.href !== "/faturamento" || effectiveRole === "responsavel");
   if (isResponsavelRole(user.role)) {
     source = DIRETORIA_MENU.filter((i) => RESPONSAVEL_HREFS.includes(i.href));
   }
