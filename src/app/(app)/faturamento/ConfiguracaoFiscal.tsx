@@ -7,14 +7,14 @@ import { secureApiFetch } from "@/lib/security/clientSession";
 
 const campo = "mt-1 block w-full rounded-lg border border-gray-300 bg-white px-3 py-2";
 
-export default function ConfiguracaoFiscal({ cnpj, habilitada }: { cnpj: string; habilitada: boolean }) {
+export default function ConfiguracaoFiscal({ cnpj, habilitada, producao }: { cnpj: string; habilitada: boolean; producao: boolean }) {
   const [ocupado, setOcupado] = useState(false);
   const [retorno, setRetorno] = useState("");
   const [conexao, setConexao] = useState("");
   const [verificando, setVerificando] = useState(false);
 
   async function consultarFocus(acao: "verificar-conexao" | "consultar-numeracao-producao") {
-    if (verificando || !habilitada) return;
+    if (verificando || (!habilitada && !producao)) return;
     setVerificando(true);
     setConexao("");
     try {
@@ -22,7 +22,7 @@ export default function ConfiguracaoFiscal({ cnpj, habilitada }: { cnpj: string;
       const json = await resposta.json().catch(() => null);
       setConexao(json?.mensagem ?? "Entre novamente com a conta do responsável principal.");
     } catch {
-      setConexao("Não foi possível conectar ao servidor de teste.");
+      setConexao("Não foi possível conectar ao servidor fiscal.");
     } finally {
       setVerificando(false);
     }
@@ -57,11 +57,11 @@ export default function ConfiguracaoFiscal({ cnpj, habilitada }: { cnpj: string;
   return <Card className="space-y-3 p-4">
     <h2 className="text-lg font-semibold">Configuração fiscal</h2>
     <p className="text-sm">CNPJ do emitente <strong>{cnpj}</strong></p>
-    {habilitada && <div className="space-y-2">
+    {(habilitada || producao) && <div className="space-y-2">
       <div className="flex flex-wrap gap-2">
-        <Button type="button" variant="secondary" disabled={verificando} onClick={() => consultarFocus("verificar-conexao")}>
+        {habilitada && !producao && <Button type="button" variant="secondary" disabled={verificando} onClick={() => consultarFocus("verificar-conexao")}>
           Testar conexão com a Focus
-        </Button>
+        </Button>}
         <Button type="button" variant="secondary" disabled={verificando} onClick={() => consultarFocus("consultar-numeracao-producao")}>
           Consultar série e numeração de produção
         </Button>
@@ -69,7 +69,7 @@ export default function ConfiguracaoFiscal({ cnpj, habilitada }: { cnpj: string;
       {verificando && <p role="status" className="text-sm">Consultando a Focus…</p>}
       {conexao && <p role="status" className="text-sm">{conexao}</p>}
     </div>}
-    {habilitada ? <form className="space-y-4" onSubmit={validar}>
+    {habilitada && !producao ? <form className="space-y-4" onSubmit={validar}>
       <div className="grid gap-3 sm:grid-cols-2">
         <label>Inscrição estadual<input className={campo} name="inscricao_estadual" inputMode="numeric" required /></label>
         <label>Regime tributário<select className={campo} name="regime_tributario" defaultValue="" required>
@@ -94,6 +94,6 @@ export default function ConfiguracaoFiscal({ cnpj, habilitada }: { cnpj: string;
         <Button type="submit" value="cadastrar-emitente" disabled={ocupado}>Cadastrar emitente na Focus</Button>
       </div>
       {retorno && <p role="status" className="text-sm">{retorno}</p>}
-    </form> : <p role="status" className="text-sm">A validação fica disponível após configurar a credencial da Focus no servidor de teste.</p>}
+    </form> : !producao && <p role="status" className="text-sm">A validação fica disponível após configurar a credencial da Focus no servidor de teste.</p>}
   </Card>;
 }

@@ -723,7 +723,7 @@ export default function FaturamentoHomologacao({ cadastroHabilitado, producao = 
     {emissor && user.role === "responsavel" && user.responsavelPrincipal === true &&
       <details className="rounded-lg border border-gray-200 bg-white p-4">
         <summary className="cursor-pointer font-semibold">Configuração do emitente e certificado</summary>
-        <div className="mt-3"><ConfiguracaoFiscal key={emissor.cnpj} cnpj={emissor.cnpj} habilitada={cadastroHabilitado} />
+        <div className="mt-3"><ConfiguracaoFiscal key={emissor.cnpj} cnpj={emissor.cnpj} habilitada={cadastroHabilitado} producao={producao} />
           <ModeloFiscalXml key={emissor.cnpj} cnpj={emissor.cnpj} />
         </div>
       </details>}
