@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { randomUUID } from "node:crypto";
 import { requireApiAuth } from "@/lib/security/apiGuard";
 import { getSupabaseAdmin } from "@/lib/supabase/admin";
-import { consultarEmitenteFiscalFocus, criarEmitenteFiscalFocus, montarCadastroFiscalFocus, obterCredencialFocus, obterCredencialHomologacaoFocus, simularCadastroFiscalFocus } from "@/lib/faturamento/cadastroFiscalFocus";
+import { atualizarNumeracaoFiscalFocus, consultarEmitenteFiscalFocus, criarEmitenteFiscalFocus, montarCadastroFiscalFocus, obterCredencialFocus, obterCredencialHomologacaoFocus, simularCadastroFiscalFocus } from "@/lib/faturamento/cadastroFiscalFocus";
 import { consultarCredencialNfeHomologacao } from "@/lib/faturamento/focusHomologacao";
 
 export const runtime = "nodejs";
@@ -15,7 +15,8 @@ export async function POST(request: Request) {
   const acao = new URL(request.url).searchParams.get("acao");
   const producao = process.env.VERCEL_ENV === "production";
   const consultaNumeracao = acao === "consultar-numeracao-producao";
-  if (producao ? !consultaNumeracao : process.env.HB_FISCAL_HOMOLOGACAO !== "1") {
+  const configurarNumeracao = acao === "configurar-numeracao-producao";
+  if (producao ? !consultaNumeracao && !configurarNumeracao : configurarNumeracao || process.env.HB_FISCAL_HOMOLOGACAO !== "1") {
     return responder(404, "Cadastro fiscal de teste indisponível.");
   }
   if (request.headers.get("origin") !== new URL(request.url).origin) {
@@ -31,6 +32,7 @@ export async function POST(request: Request) {
   if (cnpj.length !== 14) return responder(403, "A sessão não possui um CNPJ vinculado.");
   const token = process.env.HB_FOCUS_NFE_TOKEN_MASTER?.trim();
   if (!token) return responder(503, "A integração fiscal da plataforma ainda não foi configurada.");
+  if (configurarNumeracao) return gravarNumeracao(request, cnpj, token);
   if (consultaNumeracao) {
     try {
       const { status, cadastrado, numeracaoProducao } = await obterCredencialFocus(cnpj, token, "producao");
@@ -108,5 +110,40 @@ export async function POST(request: Request) {
     return responder(502, "A Focus não confirmou a validação. Verifique a integração de teste.");
   } catch {
     return responder(502, "A Focus não respondeu à validação. Tente novamente.");
+  }
+}
+
+async function gravarNumeracao(request: Request, cnpj: string, token: string) {
+  const dados = await request.json().catch(() => null);
+  const { serie, numero, confirmar } = dados ?? {};
+  if (!Number.isInteger(serie) || serie < 0 || serie > 999 || !Number.isInteger(numero) ||
+      numero < 1 || numero > 999999999 || confirmar !== true) {
+    return responder(400, "Informe a série e o número inicial após conferir o histórico do emissor anterior.");
+  }
+  const supabase = getSupabaseAdmin();
+  if (!supabase) return responder(503, "Configuração fiscal do HB indisponível.");
+
+  try {
+    const foco = await obterCredencialFocus(cnpj, token, "producao");
+    if (!foco.empresaId || !foco.numeracaoProducao || foco.numeracaoProducao.serie !== serie || foco.numeracaoProducao.numero > numero) {
+      return responder(409, "A série diverge da Focus ou o número informado é anterior ao atual do provedor.");
+    }
+    const { error: erroReserva } = await supabase.from("hb_fiscal_numeracao").upsert({
+      cnpj, ambiente: "producao", serie, numero_inicial: numero, liberada_em: null,
+    }, { onConflict: "cnpj,ambiente", ignoreDuplicates: true });
+    if (erroReserva) return responder(503, "Não foi possível registrar a numeração inicial no HB.");
+    const { data, error } = await supabase.from("hb_fiscal_numeracao").select("serie,numero_inicial,liberada_em")
+      .eq("cnpj", cnpj).eq("ambiente", "producao").maybeSingle();
+    if (error || !data) return responder(503, "Não foi possível conferir o registro no HB.");
+    if (data.liberada_em || data.serie !== serie || data.numero_inicial !== numero) {
+      return responder(409, "Já existe uma configuração fiscal diferente ou liberada para este CNPJ.");
+    }
+    const estado = await atualizarNumeracaoFiscalFocus(cnpj, token, serie, numero);
+    if (estado === "confirmada") {
+      return responder(200, `Série ${serie}, número inicial ${numero}, confirmados no HB e na Focus. Emissão ainda bloqueada.`);
+    }
+    return responder(409, "A numeração ficou registrada no HB e ainda não foi confirmada na Focus. Confira o retorno antes da liberação.");
+  } catch {
+    return responder(502, "A configuração não pôde ser confirmada. Consulte a série e o próximo número antes de tentar novamente.");
   }
 }

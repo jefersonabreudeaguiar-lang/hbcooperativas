@@ -16,7 +16,7 @@ import { lerNumeracaoNfeProducao, reservarNumeracaoNfe } from "../src/lib/fatura
 import { registrarEEnviarNfeNumerada } from "../src/lib/faturamento/envioNfeNumerada";
 import { emitirNfeProducao, identificarPrimeiraEmissao, producaoFiscalLiberavel } from "../src/lib/faturamento/emissaoProducao";
 import { criarFocusNfe } from "../src/lib/faturamento/focusHomologacao";
-import { obterCredencialFocus } from "../src/lib/faturamento/cadastroFiscalFocus";
+import { atualizarNumeracaoFiscalFocus, obterCredencialFocus } from "../src/lib/faturamento/cadastroFiscalFocus";
 import { divergenciasXmlAutorizado } from "../src/lib/faturamento/modeloXmlNfe";
 import { obterOuArquivarDocumento } from "../src/lib/faturamento/arquivoHomologacao";
 import { conferirNotaExterna } from "../src/lib/faturamento/notaExterna";
@@ -35,6 +35,28 @@ function el(nome: string, conteudo: string | Element[], id?: string): Element {
 }
 const cnpjXml = "62351750000165";
 const chave = "152612" + cnpjXml + "550010000000741300000074";
+async function testarAtualizacaoNumeracao() {
+  let numeroFocus = 1;
+  const chamadas: string[] = [];
+  const transporte: typeof fetch = async (input, init) => {
+    const url = new URL(String(input));
+    if (init?.method !== "PUT") return Response.json([{ id: 123, cnpj: cnpjXml,
+      serie_nfe_producao: "1", proximo_numero_nfe_producao: String(numeroFocus) }]);
+    assert.equal(url.pathname, "/v2/empresas/123");
+    assert.deepEqual(JSON.parse(String(init.body)), { serie_nfe_producao: "1", proximo_numero_nfe_producao: "82" });
+    const simulacao = url.searchParams.get("dry_run") === "1";
+    chamadas.push(simulacao ? "simulacao" : "gravacao");
+    if (!simulacao) {
+      numeroFocus = 82;
+      throw Error("Resposta perdida depois da gravação");
+    }
+    return new Response(null, { status: 204 });
+  };
+  assert.equal(await atualizarNumeracaoFiscalFocus(cnpjXml, "ficticio", 1, 82, transporte), "confirmada");
+  assert.equal(await atualizarNumeracaoFiscalFocus(cnpjXml, "ficticio", 1, 82, transporte), "confirmada");
+  assert.equal(await atualizarNumeracaoFiscalFocus(cnpjXml, "ficticio", 1, 81, transporte), "divergente");
+  assert.deepEqual(chamadas, ["simulacao", "gravacao"]);
+}
 function xmlModelo(tipo: string, chaveProtocolo = chave) {
   return el("nfeProc", [
     el("NFe", [el("infNFe", [
@@ -576,4 +598,5 @@ async function testarOperacoesFicticias() {
   console.log("OK — operações fictícias, preços, conferência de itens, arquivos privados e bloqueio em produção");
 }
 
-testarIntegrador().then(testarOperacoesFicticias).catch(error => { console.error(error); process.exitCode = 1; });
+testarAtualizacaoNumeracao().then(testarIntegrador).then(testarOperacoesFicticias)
+  .catch(error => { console.error(error); process.exitCode = 1; });

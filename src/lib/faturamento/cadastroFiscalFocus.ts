@@ -35,11 +35,42 @@ export async function obterCredencialFocus(cnpj: string, token: string, ambiente
   return {
     status: resposta.status,
     cadastrado: vinculados.length === 1,
+    empresaId: /^\d{1,20}$/.test(String(vinculados[0]?.id ?? "")) ? String(vinculados[0].id) : null,
     credencial: typeof credencial === "string" && credencial.trim() ? credencial.trim() : null,
     perfilEmitente: typeof uf === "string" && ufs.has(uf) && ["1", "2", "3", "4"].includes(String(regime))
       ? { uf, crt: String(regime) } : null,
     numeracaoProducao: lerNumeracaoNfeProducao(vinculados[0]),
   };
+}
+
+export async function atualizarNumeracaoFiscalFocus(
+  cnpj: string, token: string, serie: number, numero: number, transporte: typeof fetch = fetch,
+) {
+  const consultar = () => obterCredencialFocus(cnpj, token, "producao", transporte);
+  const atual = await consultar();
+  if (!atual.empresaId || atual.numeracaoProducao?.serie !== serie || atual.numeracaoProducao.numero > numero) {
+    return "divergente";
+  }
+  if (atual.numeracaoProducao.numero === numero) return "confirmada";
+
+  const url = new URL(`${endpoint}/${atual.empresaId}`);
+  const enviar = (destino: URL) => transporte(destino, {
+    method: "PUT", redirect: "error", cache: "no-store", signal: AbortSignal.timeout(12_000),
+    headers: { Authorization: "Basic " + Buffer.from(token + ":").toString("base64"),
+      Accept: "application/json", "Content-Type": "application/json" },
+    body: JSON.stringify({ serie_nfe_producao: String(serie), proximo_numero_nfe_producao: String(numero) }),
+  });
+  const simulacao = new URL(url);
+  simulacao.searchParams.set("dry_run", "1");
+  const validacao = await enviar(simulacao);
+  await validacao.body?.cancel();
+  if (!validacao.ok) return "recusada";
+
+  // Uma resposta perdida pode ter gravado a configuração. Releia antes de decidir.
+  await enviar(url).then(resposta => resposta.body?.cancel()).catch(() => undefined);
+  const confirmacao = await consultar();
+  return confirmacao.empresaId === atual.empresaId && confirmacao.numeracaoProducao?.serie === serie &&
+    confirmacao.numeracaoProducao.numero === numero ? "confirmada" : "pendente";
 }
 
 export async function consultarEmitenteFiscalFocus(cnpj: string, token: string, transporte: typeof fetch = fetch) {

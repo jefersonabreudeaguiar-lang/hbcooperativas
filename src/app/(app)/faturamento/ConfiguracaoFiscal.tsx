@@ -81,6 +81,27 @@ export default function ConfiguracaoFiscal({ cnpj, habilitada, producao }: { cnp
     }
   }
 
+  async function aprovarNumeracao(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (ocupado) return;
+    const dados = new FormData(event.currentTarget);
+    setOcupado(true);
+    setConexao("");
+    try {
+      const resposta = await secureApiFetch("/api/faturamento/cadastro-fiscal?acao=configurar-numeracao-producao", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ serie: Number(dados.get("serie")), numero: Number(dados.get("numero")),
+          confirmar: dados.get("historico_conferido") === "on" }),
+      });
+      const json = await resposta.json().catch(() => null);
+      setConexao(json?.mensagem ?? "A configuração não foi confirmada. Consulte a série e o número.");
+    } catch {
+      setConexao("A resposta foi interrompida. Consulte a série e o número antes de tentar novamente.");
+    } finally {
+      setOcupado(false);
+    }
+  }
+
   return <Card className="space-y-3 p-4">
     <h2 className="text-lg font-semibold">Configuração fiscal</h2>
     <p className="text-sm">CNPJ do emitente <strong>{cnpj}</strong></p>
@@ -118,6 +139,17 @@ export default function ConfiguracaoFiscal({ cnpj, habilitada, producao }: { cnp
       {verificando && <p role="status" className="text-sm">Consultando a Focus…</p>}
       {conexao && <p role="status" className="text-sm">{conexao}</p>}
     </div>}
+    {producao && <form onSubmit={aprovarNumeracao} className="space-y-3 border-t pt-3">
+      <div className="grid gap-3 sm:grid-cols-2">
+        <label>Série de produção<input className={campo} type="number" min="0" max="999" name="serie" required /></label>
+        <label>Próximo número<input className={campo} type="number" min="1" max="999999999" name="numero" required /></label>
+      </div>
+      <label className="flex items-start gap-2 text-sm">
+        <input className="mt-1" name="historico_conferido" type="checkbox" required />
+        Conferi as notas autorizadas, cancelamentos e inutilizações e confirmei que o próximo número está disponível.
+      </label>
+      <Button type="submit" disabled={ocupado || verificando}>{ocupado ? "Conferindo gravação…" : "Registrar numeração inicial"}</Button>
+    </form>}
     {habilitada && !producao ? <form className="space-y-4" onSubmit={validar}>
       <div className="grid gap-3 sm:grid-cols-2">
         <label>Inscrição estadual<input className={campo} name="inscricao_estadual" inputMode="numeric" required /></label>
