@@ -11,6 +11,7 @@ const duasEntregas = [prefixoPiloto + "010", prefixoPiloto + "011"];
 const selecoesPiloto = [
   { operacao: "entrada", pessoaId: prefixoPiloto + "001", entregaIds: duasEntregas },
   { operacao: "saida", pessoaId: prefixoPiloto + "002", entregaIds: duasEntregas },
+  { operacao: "saida", pessoaId: prefixoPiloto + "002", entregaIds: [prefixoPiloto + "014"] },
   { operacao: "entrada", pessoaId: prefixoPiloto + "004", entregaIds: [entregaSegundoCooperado] },
   { operacao: "entrada", pessoaId: prefixoPiloto + "005", entregaIds: [entregaComPerfil] },
 ] as const;
