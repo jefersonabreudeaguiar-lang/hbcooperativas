@@ -14,7 +14,7 @@ import { montarCabecalhoNfe } from "../src/lib/faturamento/cabecalhoNfe";
 import { montarDadosNfe } from "../src/lib/faturamento/dadosNfe";
 import { lerNumeracaoNfeProducao, reservarNumeracaoNfe } from "../src/lib/faturamento/numeracaoNfe";
 import { registrarEEnviarNfeNumerada } from "../src/lib/faturamento/envioNfeNumerada";
-import { emitirNfeProducao, identificarPrimeiraEmissao, producaoFiscalLiberavel } from "../src/lib/faturamento/emissaoProducao";
+import { assinarPreviaNfe, emitirNfeProducao, identificarPrimeiraEmissao, previaNfeConfirmada, producaoFiscalLiberavel } from "../src/lib/faturamento/emissaoProducao";
 import { criarFocusNfe } from "../src/lib/faturamento/focusHomologacao";
 import { atualizarNumeracaoFiscalFocus, obterCredencialFocus } from "../src/lib/faturamento/cadastroFiscalFocus";
 import { divergenciasXmlAutorizado } from "../src/lib/faturamento/modeloXmlNfe";
@@ -35,6 +35,11 @@ function el(nome: string, conteudo: string | Element[], id?: string): Element {
 }
 const cnpjXml = "62351750000165";
 const chave = "152612" + cnpjXml + "550010000000741300000074";
+const assinaturaFiscal = assinarPreviaNfe("homologacao:nota-original", "operador-1", "segredo-ficticio");
+assert.equal(previaNfeConfirmada(assinaturaFiscal, "homologacao:nota-original", "operador-1", "segredo-ficticio"), true);
+assert.equal(previaNfeConfirmada(assinaturaFiscal, "homologacao:nota-alterada", "operador-1", "segredo-ficticio"), false);
+assert.equal(previaNfeConfirmada(assinaturaFiscal, "homologacao:nota-original", "operador-2", "segredo-ficticio"), false);
+assert.equal(previaNfeConfirmada(assinaturaFiscal, "nota-original", "operador-1", "segredo-ficticio"), false);
 async function testarAtualizacaoNumeracao() {
   let numeroFocus = 1;
   const chamadas: string[] = [];

@@ -25,7 +25,7 @@ const inputClass = "mt-1 block w-full rounded-lg border border-gray-300 bg-white
 type LinhaLote = ReturnType<typeof resumirEntradasPorCooperado>[number];
 type ContadorFiscal = { id: string; name: string; email: string; autorizada: boolean };
 type ResultadoConferencia = { escopo: string; ok: boolean; mensagem: string; pendencias?: string[];
-  codigo?: string; liberada?: boolean;
+  codigo?: string; liberada?: boolean; assinaturaPrevia?: string; dataConferida?: string; usarPerfisHomologacao?: boolean;
   rascunhoFiscal?: { previaIbsCbs?: { pendencias: string[]; totais: { ibsCentavos: number; cbsCentavos: number } | null } } };
 
 export default function FaturamentoHomologacao({ cadastroHabilitado, producao = false, servicoDisponivel, arquivoDisponivel }: {
@@ -202,15 +202,17 @@ export default function FaturamentoHomologacao({ cadastroHabilitado, producao = 
         if (resultadosLote?.[linha.cooperadoId]?.autorizada) continue;
         let resultado;
         try {
-          const resposta = await secureApiFetch("/api/faturamento/conferencia", {
+          const selecao = { operacao: "entrada", mes, pessoaId: linha.cooperadoId, entregaIds: linha.entregaIds,
+            contratoId: instituicaoId || undefined, totalCentavos: linha.totalCentavos, itensConferidos: linha.itensConferidos };
+          const enviar = (acao: object) => secureApiFetch("/api/faturamento/conferencia", {
             method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              operacao: "entrada", mes, pessoaId: linha.cooperadoId, entregaIds: linha.entregaIds,
-              contratoId: instituicaoId || undefined,
-              totalCentavos: linha.totalCentavos, itensConferidos: linha.itensConferidos,
-              transmitir: !consultar, consultar,
-            }),
+            body: JSON.stringify({ ...selecao, ...acao }),
           });
+          let resposta = await enviar(consultar ? { consultar } : { prepararEnvioHomologacao: true });
+          if (!consultar && resposta.ok) {
+            const { assinaturaPrevia, dataConferida } = await resposta.json();
+            resposta = await enviar({ assinaturaPrevia, dataConferida, transmitir: true });
+          }
           const dados = await resposta.json();
           resultado = { mensagem: dados.mensagem ?? dados.error ?? "Resultado indisponível.",
             autorizada: resposta.ok && dados.situacao === "autorizada" };
@@ -245,10 +247,11 @@ export default function FaturamentoHomologacao({ cadastroHabilitado, producao = 
     }
   }
 
-  async function conferirNaNuvem(transmitir = false, prepararFiscal = false, obterXml = false, vincularExterna = false) {
+  async function conferirNaNuvem(transmitir = false, prepararFiscal = false, obterXml = false, vincularExterna = false, prepararEnvioHomologacao = false) {
     const rascunho = revisao.rascunho;
     if (!rascunho?.entregaIds.length || conferindoNuvem || (transmitir && !podeTransmitirSelecao)) return;
-    const exibir = obterXml ? setXmlAutorizado : transmitir ? setEnvioEntregas : prepararFiscal ? setPreparoFiscal : setConferenciaNuvem;
+    const usarPerfis = retornoFiscal?.usarPerfisHomologacao ?? Boolean(retornoFiscal?.rascunhoFiscal);
+    const exibir = obterXml ? setXmlAutorizado : transmitir ? setEnvioEntregas : prepararFiscal || prepararEnvioHomologacao ? setPreparoFiscal : setConferenciaNuvem;
     if (!transmitir || obterXml) exibir(null);
     setConferindoNuvem(true);
     try {
@@ -266,7 +269,10 @@ export default function FaturamentoHomologacao({ cadastroHabilitado, producao = 
             chave: xml.modelo.chave, ambiente: xml.modelo.ambiente, operacao: xml.modelo.operacao,
             documento: xml.modelo.documentoDestino, centavos: xml.centavos, itens: xml.itens,
           } : undefined,
-          usarPerfis: transmitir && Boolean(retornoFiscal?.rascunhoFiscal),
+          usarPerfis: (transmitir || prepararEnvioHomologacao) && usarPerfis,
+          prepararEnvioHomologacao,
+          assinaturaPrevia: transmitir ? retornoFiscal?.assinaturaPrevia : undefined,
+          dataConferida: transmitir ? retornoFiscal?.dataConferida : undefined,
           obterXml, transmitir: transmitir && !retornoEnvio && !obterXml,
           consultar: obterXml || (transmitir && Boolean(retornoEnvio)),
         }),
@@ -296,16 +302,19 @@ export default function FaturamentoHomologacao({ cadastroHabilitado, producao = 
       const totalNuvem = typeof dados.totalNuvemCentavos === "number"
         ? " Total na nuvem " + formatCurrency(dados.totalNuvemCentavos / 100) + "." : "";
       const resultado: ResultadoConferencia = {
-        escopo: prepararFiscal ? escopoFiscal : escopoNuvem, ok: resposta.ok,
+        escopo: prepararFiscal || prepararEnvioHomologacao ? escopoFiscal : escopoNuvem, ok: resposta.ok,
         mensagem: (dados.mensagem ?? dados.error ?? "A conferência não retornou um resultado.") + totalNuvem,
         pendencias: Array.isArray(dados.pendencias) ? dados.pendencias : undefined,
         codigo: typeof dados.codigo === "string" ? dados.codigo : undefined,
         liberada: dados.liberada === true,
+        assinaturaPrevia: typeof dados.assinaturaPrevia === "string" ? dados.assinaturaPrevia : undefined,
+        dataConferida: dados.dataConferida ?? dados.rascunhoFiscal?.dadosNfe?.data_emissao,
+        usarPerfisHomologacao: prepararEnvioHomologacao ? usarPerfis : undefined,
         rascunhoFiscal: resposta.ok ? dados.rascunhoFiscal : undefined,
       };
       exibir(resultado);
     } catch {
-      exibir({ escopo: prepararFiscal ? escopoFiscal : escopoNuvem, ok: false, mensagem: "Conexão interrompida. Confira novamente a mesma seleção." });
+      exibir({ escopo: prepararFiscal || prepararEnvioHomologacao ? escopoFiscal : escopoNuvem, ok: false, mensagem: "Conexão interrompida. Confira novamente a mesma seleção." });
     } finally {
       setConferindoNuvem(false);
     }
@@ -314,7 +323,7 @@ export default function FaturamentoHomologacao({ cadastroHabilitado, producao = 
   async function transmitirOficial() {
     const rascunho = revisao.rascunho;
     if (!producao || !podeEmitir || !rascunho || !retornoFiscal?.liberada || conferindoNuvem ||
-        confirmacaoOficial !== escopoFiscal || !xml?.modelo) return;
+        !retornoFiscal.assinaturaPrevia || confirmacaoOficial !== retornoFiscal.assinaturaPrevia || !xml?.modelo) return;
     setConferindoNuvem(true);
     try {
       const resposta = await secureApiFetch("/api/faturamento/conferencia", {
@@ -323,7 +332,8 @@ export default function FaturamentoHomologacao({ cadastroHabilitado, producao = 
           entregaIds: rascunho.entregaIds, totalCentavos: rascunho.totalCentavos,
           itensConferidos: identificarItensRascunho(rascunho), modeloCabecalho: xml.modelo,
           condicoes: { frete: condicoes.semFrete ? "9" : "", pagamento: condicoes.pagamento },
-          transmitir: true, confirmarProducao: true }),
+          transmitir: true, confirmarProducao: true, assinaturaPrevia: retornoFiscal.assinaturaPrevia,
+          dataConferida: retornoFiscal.dataConferida }),
       });
       const json = await resposta.json();
       setEnvioEntregas({ escopo: escopoNuvem, ok: json.situacao === "autorizada", mensagem: json.mensagem });
@@ -683,18 +693,26 @@ export default function FaturamentoHomologacao({ cadastroHabilitado, producao = 
       </p>}
       {producao && podeEmitir && retornoFiscal?.liberada && <div className="space-y-2">
         <label className="flex items-center gap-2 text-sm">
-          <input type="checkbox" checked={confirmacaoOficial === escopoFiscal}
-            onChange={event => setConfirmacaoOficial(event.target.checked ? escopoFiscal : "")} />
+          <input type="checkbox" checked={confirmacaoOficial === retornoFiscal.assinaturaPrevia}
+            onChange={event => setConfirmacaoOficial(event.target.checked ? retornoFiscal.assinaturaPrevia ?? "" : "")} />
           Confirmei os dados e autorizo a transmissão oficial à SEFAZ.
         </label>
-        <Button disabled={conferindoNuvem || confirmacaoOficial !== escopoFiscal} onClick={() => void transmitirOficial()}>
+        <Button disabled={conferindoNuvem || confirmacaoOficial !== retornoFiscal.assinaturaPrevia} onClick={() => void transmitirOficial()}>
           {retornoEnvio ? "Consultar resultado oficial" : "Transmitir NF-e oficial"}
         </Button>
         {retornoEnvio && <p role={retornoEnvio.ok ? "status" : "alert"}>{retornoEnvio.mensagem}</p>}
       </div>}
       {podeTransmitirSelecao && <div className="space-y-2">
         <p className="text-sm text-gray-600">A nota usa os valores das entregas simuladas selecionadas e o destinatário de homologação.</p>
-        <Button disabled={conferindoNuvem} onClick={() => conferirNaNuvem(true)}>
+        {!retornoEnvio && !retornoFiscal?.assinaturaPrevia && <Button disabled={conferindoNuvem}
+          onClick={() => conferirNaNuvem(false, false, false, false, true)}>Preparar prévia de homologação</Button>}
+        {!retornoEnvio && retornoFiscal?.assinaturaPrevia && <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={confirmacaoOficial === retornoFiscal.assinaturaPrevia}
+            onChange={event => setConfirmacaoOficial(event.target.checked ? retornoFiscal.assinaturaPrevia ?? "" : "")} />
+          Conferi os dados e autorizo o envio em homologação.
+        </label>}
+        <Button disabled={conferindoNuvem || (!retornoEnvio && (!retornoFiscal?.assinaturaPrevia ||
+          confirmacaoOficial !== retornoFiscal.assinaturaPrevia))} onClick={() => conferirNaNuvem(true)}>
           {retornoEnvio ? "Consultar NF-e das entregas" : "Transmitir NF-e das entregas em homologação"}
         </Button>
         {retornoEnvio && <p role={retornoEnvio.ok ? "status" : "alert"}>{retornoEnvio.mensagem}</p>}

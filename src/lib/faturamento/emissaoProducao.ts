@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { obterCredencialFocus } from "./cadastroFiscalFocus";
 import { registrarEEnviarNfeNumerada } from "./envioNfeNumerada";
@@ -24,12 +24,23 @@ export function identificarPrimeiraEmissao(
   ])).digest("hex");
 }
 
+export function assinarPreviaNfe(codigo: string, operador: string, segredo: string) {
+  return createHmac("sha256", segredo).update(JSON.stringify(["previa-nfe-producao", codigo, operador])).digest("hex");
+}
+
+export function previaNfeConfirmada(assinatura: unknown, codigo: string, operador: string, segredo: string) {
+  return typeof assinatura === "string" && /^[a-f0-9]{64}$/.test(assinatura) && timingSafeEqual(
+    Buffer.from(assinatura, "hex"), Buffer.from(assinarPreviaNfe(codigo, operador, segredo), "hex"),
+  );
+}
+
 /** Entrada de servidor para uso futuro após a seleção operacional e os perfis fiscais serem validados. */
 export async function emitirNfeProducao(
   supabase: SupabaseClient,
   sessao: Parameters<typeof podeEmitirNfeCoop>[1],
   selecao: Parameters<typeof registrarEEnviarNfeNumerada>[1],
   dadosFiscais: Record<string, unknown>,
+  assinaturaPrevia?: unknown,
 ) {
   if (!emissaoOficialHabilitada()) {
     throw Error("A emissão oficial está bloqueada.");
@@ -37,11 +48,11 @@ export async function emitirNfeProducao(
   if (!await podeEmitirNfeCoop(supabase, sessao, selecao.cnpj)) {
     throw Error("Sua conta não tem autorização de emissão para este CNPJ.");
   }
-  if (identificarPrimeiraEmissao(selecao, dadosFiscais) !== process.env.HB_FISCAL_PRIMEIRA_NFE_HASH) {
-    throw Error("A seleção fiscal não corresponde à primeira emissão liberada.");
-  }
   const master = process.env.HB_FOCUS_NFE_TOKEN_MASTER?.trim();
   if (!master) throw Error("A credencial de emissão oficial ainda não está configurada.");
+  if (!sessao.sub || !previaNfeConfirmada(assinaturaPrevia, identificarPrimeiraEmissao(selecao, dadosFiscais), sessao.sub, master)) {
+    throw Error("Prepare e aprove a mesma prévia antes de transmitir.");
+  }
 
   const cadastro = await obterCredencialFocus(selecao.cnpj, master, "producao");
   if (!cadastro.credencial || !cadastro.numeracaoProducao) {

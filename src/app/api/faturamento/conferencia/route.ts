@@ -14,7 +14,7 @@ import { obterOuArquivarDocumento } from "@/lib/faturamento/arquivoHomologacao";
 import { conferirNotaExterna, sufixoReferenciaNotaExterna } from "@/lib/faturamento/notaExterna";
 import { dataIsoCooperativa } from "@/utils/format";
 import { podeEmitirNfeCoop } from "@/lib/faturamento/acessoNfeCoop";
-import { emissaoOficialHabilitada, emitirNfeProducao, identificarPrimeiraEmissao, inicioProducaoFiscal } from "@/lib/faturamento/emissaoProducao";
+import { assinarPreviaNfe, emissaoOficialHabilitada, emitirNfeProducao, identificarPrimeiraEmissao, inicioProducaoFiscal, previaNfeConfirmada } from "@/lib/faturamento/emissaoProducao";
 
 export const runtime = "nodejs";
 
@@ -38,9 +38,6 @@ export async function POST(request: Request) {
   if (!session || !["responsavel", "contador"].includes(session.role) || !id || cnpj.length !== 14) {
     return responder(403, { mensagem: "Acesso restrito à gestão da cooperativa." });
   }
-  if (producao && cnpj !== process.env.HB_FISCAL_PRIMEIRA_NFE_CNPJ) {
-    return responder(403, { mensagem: "A primeira emissão oficial é reservada ao CNPJ configurado." });
-  }
   const body = await request.json().catch(() => null);
   const { operacao, mes, pessoaId, entregaIds, totalCentavos } = body ?? {};
   const contratoId = body?.contratoId;
@@ -49,7 +46,8 @@ export async function POST(request: Request) {
   }
   const transmitir = body?.transmitir === true;
   const consultar = body?.consultar === true;
-  const envioFiscal = transmitir || consultar;
+  const prepararEnvioHomologacao = !producao && body?.prepararEnvioHomologacao === true && !transmitir && !consultar;
+  const envioFiscal = transmitir || consultar || prepararEnvioHomologacao;
   const vincularExterna = body?.notaExterna !== undefined;
   if (producao && (vincularExterna || consultar || body?.lote === true)) {
     return responder(400, { mensagem: "Use a conferência individual para a primeira emissão oficial." });
@@ -154,21 +152,37 @@ export async function POST(request: Request) {
           const dadosNfe = montarDadosNfe(cnpj, operacao, cadastro.perfilEmitente, fiscal.contraparte,
             modelo, rascunho, perfis, dataIsoCooperativa().slice(0, 4), body.condicoes);
           if (producao) {
-            const dataEmissao = process.env.HB_FISCAL_PRIMEIRA_NFE_DATA;
+            if (!master) return responder(503, { mensagem: "A integração fiscal ainda não foi configurada." });
+            const { data: configuracao, error: erroConfiguracao } = await supabase.from("hb_fiscal_numeracao")
+              .select("liberada_em").eq("cnpj", cnpj).eq("ambiente", "producao").maybeSingle();
+            if (erroConfiguracao) return responder(503, { mensagem: "Não foi possível consultar a liberação fiscal." });
+            const liberacaoCnpj = Boolean(configuracao?.liberada_em && Date.parse(configuracao.liberada_em) <= Date.now());
+            let exigePrimeira = cnpj === process.env.HB_FISCAL_PRIMEIRA_NFE_CNPJ;
+            if (exigePrimeira) {
+              const arquivo = await supabase.storage.from("hb-cooperativa-sync")
+                .list(`${cnpj}/faturamento-producao/autorizadas`, { limit: 1 });
+              if (arquivo.error) return responder(503, { mensagem: "Não foi possível conferir a primeira emissão." });
+              exigePrimeira = !arquivo.data?.some(item => /^hb-prd-[a-f0-9]{64}\.json$/.test(item.name));
+            }
+            const dataEmissao = transmitir ? body?.dataConferida : exigePrimeira
+              ? process.env.HB_FISCAL_PRIMEIRA_NFE_DATA : new Date().toISOString();
             if (!dataEmissao || !Number.isFinite(Date.parse(dataEmissao)) ||
                 !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?(?:Z|[+-]\d\d:\d\d)$/.test(dataEmissao) ||
                 Date.parse(dataEmissao) < Date.parse(inicioProducaoFiscal)) {
-              return responder(409, { mensagem: "Configure a data fiscal da primeira NF-e." });
+              return responder(409, { mensagem: "Prepare novamente a prévia com uma data fiscal válida." });
             }
             const oficial = { ...dadosNfe, data_emissao: new Date(dataEmissao).toISOString() };
             const codigo = identificarPrimeiraEmissao(identidade, oficial);
-            const liberada = codigo === process.env.HB_FISCAL_PRIMEIRA_NFE_HASH;
+            const liberada = liberacaoCnpj && (!exigePrimeira || codigo === process.env.HB_FISCAL_PRIMEIRA_NFE_HASH);
             if (!transmitir) return responder(200, { ...resultado, codigo, liberada,
+              assinaturaPrevia: liberada ? assinarPreviaNfe(codigo, session.sub, master) : undefined,
               rascunhoFiscal: { ...fiscal, ambiente: "producao", dadosNfe: oficial },
-              mensagem: liberada ? "Seleção liberada para a primeira emissão oficial." : "Rascunho oficial preparado para liberação." });
-            if (!liberada) return responder(409, { mensagem: "O conteúdo diverge do rascunho autorizado para a primeira emissão." });
+              mensagem: liberada ? "Prévia pronta para aprovação e transmissão." : "Rascunho oficial preparado para liberação." });
+            if (!liberada || !previaNfeConfirmada(body?.assinaturaPrevia, codigo, session.sub, master)) {
+              return responder(409, { mensagem: "A prévia mudou ou não está liberada. Prepare e confira novamente antes de transmitir." });
+            }
             if (Date.parse(dataEmissao) > Date.now()) return responder(409, { mensagem: "A data fiscal da emissão ainda não chegou." });
-            const envio = await emitirNfeProducao(supabase, session, identidade, oficial);
+            const envio = await emitirNfeProducao(supabase, session, identidade, oficial, body?.assinaturaPrevia);
             if (["conflito", "bloqueada", "numeracao_divergente"].includes(envio.estado)) {
               return responder(409, { mensagem: "Reserva fiscal recusada. Confira a liberação, a numeração e as entregas." });
             }
@@ -216,6 +230,19 @@ export async function POST(request: Request) {
         } catch (erro) {
           return responder(409, { mensagem: erro instanceof Error ? erro.message : "Revise os perfis fiscais." });
         }
+      }
+      const data = prepararEnvioHomologacao ? payload.data_emissao : body?.dataConferida;
+      if (typeof data !== "string" || !Number.isFinite(Date.parse(data))) {
+        return responder(409, { mensagem: "Prepare a prévia de homologação antes de transmitir." });
+      }
+      payload = { ...payload, data_emissao: data };
+      const codigo = "homologacao:" + identificarPrimeiraEmissao(identidade, { ...payload, nomeContraparte });
+      if (prepararEnvioHomologacao) {
+        return responder(200, { dataConferida: data, assinaturaPrevia: assinarPreviaNfe(codigo, session.sub, master),
+          mensagem: "Prévia de homologação pronta. Confira os dados antes de autorizar o envio de teste." });
+      }
+      if (!previaNfeConfirmada(body?.assinaturaPrevia, codigo, session.sub, master)) {
+        return responder(409, { mensagem: "A prévia de homologação mudou. Prepare e confira novamente." });
       }
     }
     const envio = !payload ? null : await registrarEEnviarNfeHomologacao(
