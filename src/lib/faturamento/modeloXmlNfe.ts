@@ -53,9 +53,54 @@ function decimal(valor: string, casas: number) {
 
 /** Leitura local de um XML de referência. Não verifica assinatura ou situação na SEFAZ. */
 export function lerModeloXmlNfe(xml: string, cnpj: string) {
+  return lerDocumentoModeloNfe(raizFiscal(xml), cnpj);
+}
+
+function raizFiscal(xml: string) {
   if (/<!DOCTYPE|<!ENTITY/i.test(xml)) throw new Error("Use o XML original da NF-e, sem declarações externas.");
-  const doc = new DOMParser().parseFromString(xml, "application/xml");
-  return lerDocumentoModeloNfe(doc.documentElement, cnpj);
+  return new DOMParser().parseFromString(xml, "application/xml").documentElement;
+}
+
+/** Identifica números ocupados em protocolos importados. A leitura é local. */
+export function lerNumeracaoHistoricoNfe(xml: string, cnpj: string) {
+  return lerNumeracaoDocumentoHistoricoNfe(raizFiscal(xml), cnpj);
+}
+
+export function lerNumeracaoDocumentoHistoricoNfe(raiz: Element, cnpj: string) {
+  const documento = cnpj.replace(/\D/g, "");
+  if (raiz.namespaceURI !== namespaceNfe || !/^\d{14}$/.test(documento)) throw Error("XML fiscal inválido.");
+  if (raiz.localName === "procInutNFe") {
+    const resposta = filho(raiz, "retInutNFe");
+    const info = resposta && filho(resposta, "infInut");
+    if (!info || texto(info, "cStat") !== "102" || texto(info, "tpAmb") !== "1" ||
+        texto(info, "mod") !== "55" || texto(info, "CNPJ") !== documento) {
+      throw Error("A inutilização deve ser homologada em produção para este CNPJ e modelo 55.");
+    }
+    const serie = texto(info, "serie");
+    const inicio = texto(info, "nNFIni");
+    const fim = texto(info, "nNFFin");
+    if (!/^\d{1,3}$/.test(serie) || !/^\d{1,9}$/.test(inicio) || !/^\d{1,9}$/.test(fim) ||
+        Number(inicio) < 1 || Number(fim) < Number(inicio)) throw Error("Faixa de inutilização inválida.");
+    return { serie: Number(serie), inicio: Number(inicio), fim: Number(fim) };
+  }
+
+  const nota = raiz.localName === "nfeProc";
+  const resposta = filho(raiz, nota ? "protNFe" : "retEvento");
+  const info = resposta && filho(resposta, nota ? "infProt" : "infEvento");
+  const chave = info ? texto(info, "chNFe") : "";
+  const status = info ? texto(info, "cStat") : "";
+  const evento = !nota && raiz.localName === "procEventoNFe" && info &&
+    texto(info, "tpEvento") === "110111" && ["135", "155"].includes(status);
+  const infNfe = nota ? filho(raiz, "NFe") : undefined;
+  const dadosNota = infNfe && filho(infNfe, "infNFe");
+  const autorizada = nota && ["100", "150"].includes(status) && dadosNota?.getAttribute("Id") === `NFe${chave}`;
+  if (!info || (!autorizada && !evento) || texto(info, "tpAmb") !== "1" ||
+      !/^\d{44}$/.test(chave) || chave.slice(6, 20) !== documento || chave.slice(20, 22) !== "55") {
+    throw Error("Use NF-e autorizada ou cancelamento aceito em produção para este CNPJ e modelo 55.");
+  }
+  const numero = Number(chave.slice(25, 34));
+  if (numero < 1) throw Error("Número da NF-e inválido.");
+  return { serie: Number(chave.slice(22, 25)), inicio: numero, fim: numero };
 }
 
 export function lerDocumentoModeloNfe(raiz: Element, cnpj: string) {

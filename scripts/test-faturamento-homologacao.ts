@@ -4,7 +4,7 @@ import { listarEntregasEntrada, listarEntregasFaturaveis, montarRascunhoNfe, res
 import { consultarCredencialNfe, consultarCredencialNfeHomologacao, criarFocusHomologacao, primeiroEnvioNfeHomologacao } from "../src/lib/faturamento/focusHomologacao";
 import { consultarEmitenteFiscalFocus, criarEmitenteFiscalFocus, montarCadastroFiscalFocus, obterCredencialHomologacaoFocus, simularCadastroFiscalFocus } from "../src/lib/faturamento/cadastroFiscalFocus";
 import { validarReferenciasFaturamento } from "../src/lib/faturamento/referenciasFaturamento";
-import { itensComparaveisDoXml, lerDocumentoModeloNfe, lerModeloXmlNfe } from "../src/lib/faturamento/modeloXmlNfe";
+import { itensComparaveisDoXml, lerDocumentoModeloNfe, lerModeloXmlNfe, lerNumeracaoDocumentoHistoricoNfe } from "../src/lib/faturamento/modeloXmlNfe";
 import { validarPerfilContraParte } from "../src/lib/faturamento/perfilContraParte";
 import { calcularIbsCbsIntegral, validarPerfilProdutoFiscal } from "../src/lib/faturamento/perfilProdutoFiscal";
 import { compararItensXml } from "../src/lib/faturamento/compararItensXml";
@@ -50,10 +50,21 @@ function xmlModelo(tipo: string, chaveProtocolo = chave) {
       ]),
       el("total", [el("ICMSTot", [el("vNF", "15198.93"), el("vProd", "15198.80")])]),
     ], "NFe" + chave)]),
-    el("protNFe", [el("infProt", [el("chNFe", chaveProtocolo), el("cStat", "100")])]),
+    el("protNFe", [el("infProt", [el("chNFe", chaveProtocolo), el("cStat", "100"), el("tpAmb", "1")])]),
   ]);
 }
 const modeloEntrada = lerDocumentoModeloNfe(xmlModelo("0"), cnpjXml);
+assert.deepEqual(lerNumeracaoDocumentoHistoricoNfe(xmlModelo("0"), cnpjXml), { serie: 1, inicio: 74, fim: 74 });
+function cancelamentoHistorico(ambiente: string) {
+  return el("procEventoNFe", [el("retEvento", [el("infEvento", [el("tpAmb", ambiente),
+    el("chNFe", chave), el("cStat", "135"), el("tpEvento", "110111")])])]);
+}
+assert.deepEqual(lerNumeracaoDocumentoHistoricoNfe(cancelamentoHistorico("1"), cnpjXml), { serie: 1, inicio: 74, fim: 74 });
+assert.throws(() => lerNumeracaoDocumentoHistoricoNfe(cancelamentoHistorico("2"), cnpjXml), /produção/);
+assert.throws(() => lerNumeracaoDocumentoHistoricoNfe(xmlModelo("0"), "11111111000100"), /CNPJ/);
+const inutilizacao = el("procInutNFe", [el("retInutNFe", [el("infInut", [el("cStat", "102"),
+  el("tpAmb", "1"), el("mod", "55"), el("CNPJ", cnpjXml), el("serie", "1"), el("nNFIni", "82"), el("nNFFin", "85")])])]);
+assert.deepEqual(lerNumeracaoDocumentoHistoricoNfe(inutilizacao, cnpjXml), { serie: 1, inicio: 82, fim: 85 });
 assert.equal(modeloEntrada.operacao, "entrada");
 assert.equal(modeloEntrada.itens[0].cfop, "1131");
 assert.equal(modeloEntrada.itens[0].classeIbsCbs, "000001");

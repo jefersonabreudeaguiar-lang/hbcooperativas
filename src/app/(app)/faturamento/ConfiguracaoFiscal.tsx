@@ -1,9 +1,10 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useState, type ChangeEvent, type FormEvent } from "react";
 import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
 import { secureApiFetch } from "@/lib/security/clientSession";
+import { lerNumeracaoHistoricoNfe } from "@/lib/faturamento/modeloXmlNfe";
 
 const campo = "mt-1 block w-full rounded-lg border border-gray-300 bg-white px-3 py-2";
 
@@ -12,6 +13,32 @@ export default function ConfiguracaoFiscal({ cnpj, habilitada, producao }: { cnp
   const [retorno, setRetorno] = useState("");
   const [conexao, setConexao] = useState("");
   const [verificando, setVerificando] = useState(false);
+  const [historico, setHistorico] = useState<{ series: [number, number][]; erros: string[]; total: number } | null>(null);
+  const [importando, setImportando] = useState(false);
+
+  async function importarHistorico(event: ChangeEvent<HTMLInputElement>) {
+    const arquivos = Array.from(event.currentTarget.files ?? []);
+    event.currentTarget.value = "";
+    if (!arquivos.length) return;
+    if (arquivos.length > 500) {
+      setHistorico({ series: [], erros: ["Selecione até 500 arquivos XML nesta conferência."], total: 0 });
+      return;
+    }
+    setImportando(true);
+    const series = new Map<number, number>();
+    const erros: string[] = [];
+    for (const arquivo of arquivos) {
+      try {
+        if (arquivo.size > 2 * 1024 * 1024) throw Error("O XML excede 2 MB.");
+        const { serie, fim } = lerNumeracaoHistoricoNfe(await arquivo.text(), cnpj);
+        series.set(serie, Math.max(fim, series.get(serie) ?? 0));
+      } catch (erro) {
+        erros.push(`${arquivo.name}. ${erro instanceof Error ? erro.message : "Falha de leitura."}`);
+      }
+    }
+    setHistorico({ series: [...series].sort(([a], [b]) => a - b), erros, total: arquivos.length - erros.length });
+    setImportando(false);
+  }
 
   async function consultarFocus(acao: "verificar-conexao" | "consultar-numeracao-producao") {
     if (verificando || (!habilitada && !producao)) return;
@@ -57,6 +84,28 @@ export default function ConfiguracaoFiscal({ cnpj, habilitada, producao }: { cnp
   return <Card className="space-y-3 p-4">
     <h2 className="text-lg font-semibold">Configuração fiscal</h2>
     <p className="text-sm">CNPJ do emitente <strong>{cnpj}</strong></p>
+    <div className="space-y-2">
+      <label className="text-sm font-medium">Histórico do emissor anterior
+        <input className={campo} type="file" accept=".xml,application/xml,text/xml" multiple
+          disabled={importando} onChange={importarHistorico} />
+      </label>
+      <p className="text-sm text-gray-600">Selecione os XMLs de notas autorizadas, cancelamentos e inutilizações.
+        A leitura é feita no aparelho. Confira o histórico completo antes de aprovar a numeração.</p>
+      {importando && <p role="status">Lendo o histórico fiscal…</p>}
+      {historico && !importando && <div aria-live="polite" className="space-y-2 text-sm">
+        <p>{historico.total} XML(s) aceito(s).</p>
+        {historico.series.length > 0 && <ul className="list-disc pl-5">
+          {historico.series.map(([serie, numero]) => <li key={serie}>
+            Série {serie} · último número encontrado {numero} · {numero < 999999999
+              ? `candidato a próximo número ${numero + 1}` : "faixa esgotada"}.
+          </li>)}
+        </ul>}
+        {historico.erros.length > 0 && <details>
+          <summary>{historico.erros.length} XML(s) não aceito(s)</summary>
+          <ul className="list-disc pl-5">{historico.erros.map((erro, indice) => <li key={indice}>{erro}</li>)}</ul>
+        </details>}
+      </div>}
+    </div>
     {(habilitada || producao) && <div className="space-y-2">
       <div className="flex flex-wrap gap-2">
         {habilitada && !producao && <Button type="button" variant="secondary" disabled={verificando} onClick={() => consultarFocus("verificar-conexao")}>
