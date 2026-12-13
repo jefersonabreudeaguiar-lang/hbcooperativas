@@ -13,6 +13,7 @@ import {
   listarResumosExtratoHistoricoCooperado,
   listarResumosFotosCooperado,
   listarResumosMensaisEntregas,
+  notaPendenteCooperado,
   notaTemFotoEnviadaCooperado,
 } from "@/services/cooperadoEntregasService";
 import {
@@ -159,4 +160,19 @@ export function mesclarResumosFichaCompletaFontes(
     }
   }
   return [...byMes.values()].sort((a, b) => b.mesReferencia.localeCompare(a.mesReferencia));
+}
+
+/** Uma pendência precisa existir na lista atual. O cache complementa apenas meses históricos. */
+export function mesclarResumosEntregasComHistorico(
+  atuais: readonly ResumoMesEntregasCooperado[],
+  ...historicos: Array<readonly ResumoMesEntregasCooperado[] | undefined | null>
+): ResumoMesEntregasCooperado[] {
+  const mesesAtuais = new Set(atuais.map(resumo => resumo.mesReferencia));
+  const mesesAnteriores = mesclarResumosFichaCompletaFontes(...historicos).flatMap(resumo => {
+    if (mesesAtuais.has(resumo.mesReferencia)) return [];
+    const notas = resumo.notas.filter(nota => !notaPendenteCooperado(nota.status));
+    if (!notas.length && resumo.valorAReceber <= 0.005 && resumo.valorRecebido <= 0.005) return [];
+    return [{ ...resumo, notas, emAnalise: 0, rejeitadas: 0 }];
+  });
+  return [...atuais, ...mesesAnteriores].sort((a, b) => b.mesReferencia.localeCompare(a.mesReferencia));
 }

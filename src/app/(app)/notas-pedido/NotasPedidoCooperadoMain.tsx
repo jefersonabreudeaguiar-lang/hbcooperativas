@@ -162,6 +162,7 @@ import {
   queueNotaDelete,
   unqueueNotaDelete,
   flushPendingNotaDeletes,
+  fetchNotasPedidoFromCloud,
   getPendingNotaDeleteIds,
   ensureNotaComFoto,
   resolveCooperativaCnpj,
@@ -199,10 +200,11 @@ import {
 } from "@/services/conferenciaDecisaoNuvemSync";
 import { getProdutosContrato } from "@/services/catalogoContratosService";
 import { countCooperadosLancamentosEmAbertoResponsavel } from "@/services/responsavelPainelIndex";
-import { filtrarResumosEntregasPendentes } from "@/services/cooperadoEntregasService";
+import { filtrarResumosEntregasPendentes, notaPendenteCooperado } from "@/services/cooperadoEntregasService";
 import {
   listarResumosFichaCompletaCooperado,
   mesclarResumosFichaCompletaFontes,
+  mesclarResumosEntregasComHistorico,
   mesclarResumosFichaComMesesAnteriores,
 } from "@/lib/cooperado/cooperadoFotosFichaContrato";
 import { lerCooperadoPwaFichaResumoSnapshot } from "@/lib/cooperado/cooperadoPwaFichaResumoSnapshot";
@@ -1843,23 +1845,68 @@ export default function NotasPedidoCooperadoMain() {
   const deferredStatusFilter = useDeferredValue(statusFilter);
 
   const painelCooperadoEntregasAtivo = tabActive && isCooperado;
+  const escopoPendencias = `${user?.id ?? ""}:${coopId ?? ""}:${cooperadoId ?? ""}`;
+  const [pendenciasConferidas, setPendenciasConferidas] = useState<{
+    escopo: string; ausentes: Set<string>; notas: Map<string, NotaPedido>;
+  } | null>(null);
+  const conferido = pendenciasConferidas?.escopo === escopoPendencias ? pendenciasConferidas : null;
+
+  useEffect(() => {
+    if (!painelCooperadoEntregasAtivo || abaCooperado !== "entregas" || !coopId || !user?.id || !cooperadoId) return;
+    let ativo = true;
+    let consultando = false;
+    const atualizar = async () => {
+      if (!ativo || consultando || document.hidden || !navigator.onLine || !isAppDataWarm()) return;
+      consultando = true;
+      try {
+        const d = getData();
+        const cnpj = getCooperativaCnpj(d, coopId);
+        if (!cnpj) return;
+        const resultado = await fetchNotasPedidoFromCloud(cnpj, { forceFull: true, repairFila: false, confirmarCompleta: true });
+        if (ativo && resultado.ok) {
+          const notas = new Map(resultado.notas.filter(nota => notaPertenceCooperado(d, nota, cooperadoId, coopId))
+            .map(nota => [nota.id, nota]));
+          const ausentes = new Set(d.notasPedido.filter(nota => notaPendenteCooperado(nota.status) &&
+            notaPertenceCooperado(d, nota, cooperadoId, coopId) && !notas.has(nota.id)).map(nota => nota.id));
+          setPendenciasConferidas({ escopo: escopoPendencias, notas, ausentes });
+        }
+      } catch {
+        // Preserva a última conferência quando a nuvem estiver indisponível.
+      } finally {
+        consultando = false;
+      }
+    };
+    const inicial = window.setTimeout(() => void atualizar(), 1500);
+    const intervalo = window.setInterval(() => void atualizar(), 90_000);
+    document.addEventListener("visibilitychange", atualizar);
+    window.addEventListener("online", atualizar);
+    return () => {
+      ativo = false;
+      window.clearTimeout(inicial);
+      window.clearInterval(intervalo);
+      document.removeEventListener("visibilitychange", atualizar);
+      window.removeEventListener("online", atualizar);
+    };
+  }, [painelCooperadoEntregasAtivo, abaCooperado, coopId, user?.id, cooperadoId, escopoPendencias]);
 
   const resumosMensaisLive =
     useAppDataSelectorWhenActive(
       painelCooperadoEntregasAtivo,
       (d) => {
         if (!cooperadoId || !coopId) return [];
-        const base = bicCentralListarResumosMensaisEntregas(d, cooperadoId, coopId);
-        if (deferredStatusFilter === "pendentes") return filtrarResumosEntregasPendentes(base);
-        if (!deferredStatusFilter) return base;
-        return base
-          .map((r) => ({
-            ...r,
-            notas: r.notas.filter((n) => n.status === deferredStatusFilter),
-          }))
-          .filter((r) => r.notas.length > 0);
+        if (!conferido) return bicCentralListarResumosMensaisEntregas(d, cooperadoId, coopId);
+        const idsLocais = new Set(d.notasPedido.map(nota => nota.id));
+        const notasPedido = d.notasPedido.flatMap(nota => {
+          if (!notaPendenteCooperado(nota.status)) return [nota];
+          if (conferido.ausentes.has(nota.id)) return [];
+          const remota = conferido.notas.get(nota.id);
+          if (!remota || Date.parse(nota.updatedAt ?? nota.createdAt) > Date.parse(remota.updatedAt ?? remota.createdAt)) return [nota];
+          return [remota.status === nota.status ? nota : { ...nota, status: remota.status }];
+        });
+        for (const nota of conferido.notas.values()) if (!idsLocais.has(nota.id)) notasPedido.push(nota);
+        return bicCentralListarResumosMensaisEntregas({ ...d, notasPedido }, cooperadoId, coopId);
       },
-      [cooperadoId, coopId, deferredStatusFilter, hbDescontosRevision]
+      [cooperadoId, coopId, conferido, hbDescontosRevision]
     ) ?? [];
 
   const resumosFichaLive =
@@ -1873,18 +1920,10 @@ export default function NotasPedidoCooperadoMain() {
     ) ?? [];
 
   const resumosMensaisCooperado = useMemo(() => {
-    if ((!entregasPwaLeve && !messenger) || abaCooperado !== "entregas") {
-      if (resumosMensaisLive.length > 0) return resumosMensaisLive;
-    }
-    const lastro =
-      cooperadoId && coopId && isAppDataWarm()
-        ? bicCentralListarResumosMensaisEntregas(getData(), cooperadoId, coopId)
-        : [];
     const finSnap =
       cooperadoId && coopId ? lerCooperadoPwaFichaResumoSnapshot(cooperadoId, coopId) : null;
-    let base = mesclarResumosFichaCompletaFontes(
+    let base = mesclarResumosEntregasComHistorico(
       resumosMensaisLive,
-      lastro,
       pwaEntregasResumosSnap?.entregasBase,
       pwaEntregasResumosSnap?.fichaExtrato,
       finSnap?.fichaAberto
