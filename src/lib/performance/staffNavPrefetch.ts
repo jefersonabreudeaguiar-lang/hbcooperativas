@@ -23,6 +23,26 @@ export const STAFF_MOBILE_PREFETCH_HREFS: readonly string[] = [
   "/prestacao-contas",
 ];
 
+const prefetchedByRouter = new WeakMap<CooperadoNavPrefetchRouter, Map<string, number>>();
+const STAFF_PREFETCH_RETRY_MS = 30_000;
+
+/** Compartilha o prefetch iniciado pelo menu e pelo aquecimento em segundo plano. */
+export function prefetchStaffRoute(router: CooperadoNavPrefetchRouter, href: string): boolean {
+  const now = Date.now();
+  const recent = prefetchedByRouter.get(router) ?? new Map<string, number>();
+  const previous = recent.get(href);
+  if (previous !== undefined && now - previous < STAFF_PREFETCH_RETRY_MS) return false;
+  try {
+    router.prefetch(href);
+    recent.set(href, now);
+    prefetchedByRouter.set(router, recent);
+    return true;
+  } catch {
+    // Uma falha de prefetch nunca deve impedir o clique normal.
+    return false;
+  }
+}
+
 /** PC: um prefetch leve das rotas do dia — sem dynamic import de abas inteiras. */
 export function scheduleStaffNavPrefetchDesktop(router: CooperadoNavPrefetchRouter): () => void {
   let index = 0;
@@ -31,11 +51,7 @@ export function scheduleStaffNavPrefetchDesktop(router: CooperadoNavPrefetchRout
     if (document.visibilityState === "visible") {
       const href = STAFF_NAV_PREFETCH_PRIORITY[index++];
       if (!href) return;
-      try {
-        router.prefetch(href);
-      } catch {
-        /* ignore */
-      }
+      if (href !== window.location.pathname) prefetchStaffRoute(router, href);
     }
     if (index < STAFF_NAV_PREFETCH_PRIORITY.length) timer = window.setTimeout(tick, 2_000);
   };
@@ -61,9 +77,9 @@ export function scheduleStaffNavPrefetchEarly(router: CooperadoNavPrefetchRouter
     if (document.visibilityState === "visible") {
       const href = STAFF_NAV_PREFETCH_PRIORITY[index++];
       if (!href) return;
-      try { router.prefetch(href); } catch { /* navegação normal permanece disponível */ }
+      if (href !== window.location.pathname) prefetchStaffRoute(router, href);
     }
-    timer = window.setTimeout(tick, 1_500);
+    if (index < STAFF_NAV_PREFETCH_PRIORITY.length) timer = window.setTimeout(tick, 1_500);
   };
   timer = window.setTimeout(tick, 4_000);
   const entry = { users: 1, stop: () => { cancelled = true; window.clearTimeout(timer); } };

@@ -430,7 +430,7 @@ export default function CooperadosPage() {
             },
           },
           { key: "pix", label: "PIX", render: (c) => c.chavePix || "—" },
-          { key: "produtos", label: "Produtos", render: (c) => c.produtos.join(", ") },
+          { key: "produtos", label: "Produtos", render: (c) => Array.isArray(c.produtos) ? c.produtos.join(", ") : "" },
           { key: "status", label: "Status", render: (c) => <StatusBadge status={c.status} /> },
           {
             key: "cota",

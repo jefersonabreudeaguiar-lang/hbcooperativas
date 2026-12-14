@@ -246,22 +246,22 @@ function numeroFichaOuNotaValido(n: number | undefined): boolean {
 function gestaoLeituraPrecisaReconciliarFicha(data: AppData, coopId: string): boolean {
   if (!coopId) return false;
   const excluidas = idsNotasPedidoExcluidas(data, coopId);
+  const fichasPorNota = new Map<string, boolean>();
+  for (const ficha of data.fichaCorrida ?? []) {
+    if (fichasPorNota.get(ficha.notaPedidoId) === true) continue;
+    fichasPorNota.set(
+      ficha.notaPedidoId,
+      ficha.status === "pendente" &&
+        !numeroFichaOuNotaValido(ficha.valorLiquido) &&
+        !numeroFichaOuNotaValido(ficha.valorBruto),
+    );
+  }
   for (const n of data.notasPedido ?? []) {
     if (n.cooperativaId !== coopId) continue;
     if (n.status !== "conferida" && n.status !== "pago") continue;
     if (excluidas.has(n.id)) continue;
-    if (notaQuitadaPorPagamentoCooperativaRegistrado(data, n, n.cooperadoId)) continue;
-    const fichas = (data.fichaCorrida ?? []).filter((f) => f.notaPedidoId === n.id);
-    if (!fichas.length) return true;
-    for (const f of fichas) {
-      if (f.status !== "pendente") continue;
-      if (
-        !numeroFichaOuNotaValido(f.valorLiquido) &&
-        !numeroFichaOuNotaValido(f.valorBruto)
-      ) {
-        return true;
-      }
-    }
+    if (fichasPorNota.get(n.id) === false) continue;
+    if (!notaQuitadaPorPagamentoCooperativaRegistrado(data, n, n.cooperadoId)) return true;
   }
   return false;
 }

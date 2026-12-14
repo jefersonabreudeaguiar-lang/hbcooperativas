@@ -1,6 +1,6 @@
 "use client";
 
-import Link from "next/link";
+import Link, { useLinkStatus } from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
   LayoutDashboard, Users, CreditCard, PieChart, Truck, Wallet,
@@ -58,6 +58,7 @@ import {
 } from "@/lib/performance/staffOptimisticTabNavigation";
 import { tryStaffCachedInstantTabSwitch } from "@/lib/performance/staffPinnedTabFastPath";
 import {
+  prefetchStaffRoute,
   scheduleStaffNavPrefetchDesktop,
   scheduleStaffNavPrefetchEarly,
 } from "@/lib/performance/staffNavPrefetch";
@@ -183,6 +184,19 @@ function BrandHeader({ compact = false }: { compact?: boolean }) {
   );
 }
 
+function StaffLinkPending() {
+  const { pending } = useLinkStatus();
+  if (!pending) return null;
+  return (
+    <span
+      role="status"
+      className="pointer-events-none absolute inset-0 rounded-lg ring-2 ring-inset ring-emerald-400"
+    >
+      <span className="sr-only">Carregando página</span>
+    </span>
+  );
+}
+
 export function Sidebar({ mobile = false, onClose }: { mobile?: boolean; onClose?: () => void }) {
   const pathname = usePathname();
   const router = useRouter();
@@ -210,7 +224,12 @@ export function Sidebar({ mobile = false, onClose }: { mobile?: boolean; onClose
       <nav className="flex-1 overflow-y-auto py-4 px-3 space-y-1">
         {menuItems.map((item) => {
           const active = pathname === item.href || (item.href !== "/dashboard" && pathname.startsWith(item.href));
-          const prefetchOnIntent = staffUser && !active ? () => router.prefetch(item.href) : undefined;
+          const prefetchOnIntent = staffUser && !active
+            ? () => {
+                if (shell.staffPainelUi) prefetchStaffRoute(router, item.href);
+                else router.prefetch(item.href);
+              }
+            : undefined;
           return (
             <Link
               key={item.href}
@@ -218,16 +237,19 @@ export function Sidebar({ mobile = false, onClose }: { mobile?: boolean; onClose
               prefetch={staffUser ? false : shouldPrefetchHbCreditNav(item.href)}
               onMouseEnter={prefetchOnIntent}
               onFocus={prefetchOnIntent}
+              onPointerDown={shell.staffPainelUi ? prefetchOnIntent : undefined}
               onClick={() => onClose?.()}
               scroll={false}
               aria-current={active ? "page" : undefined}
               className={cn(
                 "flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors",
+                shell.staffPainelUi && "relative active:bg-green-700",
                 active ? "bg-green-700 text-white" : "text-green-200 hover:bg-green-800 hover:text-white"
               )}
             >
               {navIcon(item.href, item.resource)}
               {item.label}
+              {shell.staffPainelUi && <StaffLinkPending />}
             </Link>
           );
         })}
@@ -366,6 +388,7 @@ export function MobileNav() {
             : tabPath === item.href || (item.href !== "/dashboard" && tabPath.startsWith(item.href));
           const isCooperadoNav = isCooperadoAppUser(navUser);
           const mobileTabUx = isCooperadoNav || isStaffBottomTabPath(item.href);
+          const responsavelNav = !isCooperadoNav && shell.staffPainelUi;
           const pilotPayTab = pilotHbBottomNav && isCooperadoPilotHbPayBottomTab(item.href);
           return (
             <Link
@@ -378,9 +401,10 @@ export function MobileNav() {
                   ? item.href === COOPERADO_FINANCEIRO_TAB_HREF ||
                     isCooperadoBottomTabPath(item.href) ||
                     item.href === COOPERADO_PILOT_HB_PAY_TAB_HREF
-                  : isStaffBottomTabPath(item.href) || item.href === "/notas-pedido"
+                  : !responsavelNav && (isStaffBottomTabPath(item.href) || item.href === "/notas-pedido")
               }
               onTouchStart={() => {
+                if (responsavelNav) return;
                 if (isCooperadoNav && pilotPayTab) {
                   try {
                     router.prefetch(item.href);
@@ -407,6 +431,10 @@ export function MobileNav() {
                 }
               }}
               onPointerDown={(e) => {
+                if (responsavelNav) {
+                  if (!active && e.isPrimary && e.button === 0) prefetchStaffRoute(router, item.href);
+                  return;
+                }
                 if (isCooperadoNav && isCooperadoBottomTabPath(item.href)) {
                   if (e.pointerType === "touch") return;
                   setCooperadoOptimisticTab(item.href);
@@ -445,7 +473,7 @@ export function MobileNav() {
                   });
                   return;
                 }
-                if (!active && mobileTabUx && !isCooperadoNav) {
+                if (!active && mobileTabUx && !isCooperadoNav && !responsavelNav) {
                   e.preventDefault();
                   if (tryStaffCachedInstantTabSwitch(staffEffectiveTabPath, item.href)) {
                     startTransition(() => {
@@ -461,6 +489,7 @@ export function MobileNav() {
               }}
               className={cn(
                 "flex-1 flex flex-col items-center justify-center min-w-0 px-0.5 select-none hb-mobile-tab-link",
+                responsavelNav && "relative active:bg-green-50",
                 mobileTabUx ? "min-h-[72px] py-2 gap-1" : "py-2 text-[10px] sm:text-xs gap-0.5",
                 pilotPayTab && "-mt-2",
                 active
@@ -515,6 +544,7 @@ export function MobileNav() {
               >
                 {item.label}
               </span>
+              {responsavelNav && <StaffLinkPending />}
             </Link>
           );
         })}
