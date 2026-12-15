@@ -2,43 +2,42 @@
  * Aquece chunks das abas mobile do responsável no pointerdown — paridade com cooperado/WhatsApp.
  */
 import { deferAfterPointerHandler } from "@/lib/performance/deferMainThreadWork";
-import { prefetchStaffNotasPedidoRouteBundle } from "@/lib/performance/prefetchStaffNotasPedidoUi";
 import { isStaffBottomTabPath } from "@/lib/performance/staffBottomTabRoutes";
 
 const warmed = new Set<string>();
 
-function warmOnce(href: string, loader: () => void): void {
+function warmOnce(href: string, loader: () => Promise<unknown>): void {
   if (warmed.has(href)) return;
   warmed.add(href);
-  loader();
+  void loader().catch(() => warmed.delete(href));
 }
 
-function warmStaffTab(href: string): void {
+export function warmStaffTab(href: string): void {
   if (!isStaffBottomTabPath(href) && href !== "/financeiro" && href !== "/relatorios") return;
   switch (href) {
     case "/dashboard":
-      warmOnce(href, () => void import("@/app/(app)/dashboard/DashboardContent"));
+      warmOnce(href, () => import("@/app/(app)/dashboard/DashboardContent"));
       return;
     case "/notas-pedido":
-      warmOnce(href, () => prefetchStaffNotasPedidoRouteBundle());
+      warmOnce(href, () => import("@/app/(app)/notas-pedido/staff/NotasPedidoStaffResponsavelApp"));
       return;
     case "/ficha-corrida":
-      warmOnce(href, () => void import("@/app/(app)/ficha-corrida/FichaCorridaContent"));
+      warmOnce(href, () => import("@/app/(app)/ficha-corrida/FichaCorridaContent"));
       return;
     case "/livro-caixa":
-      warmOnce(href, () => void import("@/app/(app)/livro-caixa/LivroCaixaContent"));
+      warmOnce(href, () => import("@/app/(app)/livro-caixa/LivroCaixaContent"));
       return;
     case "/conta-coop":
-      warmOnce(href, () => void import("@/app/(app)/conta-coop/ContaCoopContent"));
+      warmOnce(href, () => import("@/app/(app)/conta-coop/ContaCoopContent"));
       return;
     case "/cooperados":
-      warmOnce(href, () => void import("@/app/(app)/cooperados/CooperadosContent"));
+      warmOnce(href, () => import("@/app/(app)/cooperados/CooperadosContent"));
       return;
     case "/comunicados":
-      warmOnce(href, () => void import("@/app/(app)/comunicados/ComunicadosContent"));
+      warmOnce(href, () => import("@/app/(app)/comunicados/ComunicadosContent"));
       return;
     case "/relatorios":
-      warmOnce(href, () => void import("@/app/(app)/relatorios/RelatoriosContent"));
+      warmOnce(href, () => import("@/app/(app)/relatorios/RelatoriosContent"));
       return;
     default:
       return;

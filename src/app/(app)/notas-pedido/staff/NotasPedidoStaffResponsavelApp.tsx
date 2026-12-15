@@ -232,6 +232,7 @@ import {
   staffMesPrincipalQuantoVouReceber,
 } from "@/lib/bic/bicStaffLeituraCooperado";
 import dynamic from "next/dynamic";
+import { ResponsavelFilaCooperadosList } from "@/components/notas/ResponsavelFilaCooperadosList";
 import { useContaCoopDescontosRevision } from "@/hooks/useContaCoopDescontosRevision";
 
 /** Push operacional do responsável — não republica todos os cooperados (evita travamento na fila). */
@@ -260,14 +261,6 @@ const NotasPedidoHistoricoResponsavel = dynamic(
       default: m.NotasPedidoHistoricoResponsavel,
     })),
   { loading: () => <div className="py-8 text-center text-sm text-gray-500">Carregando histórico…</div> }
-);
-
-const ResponsavelFilaCooperadosList = dynamic(
-  () =>
-    import("@/components/notas/ResponsavelFilaCooperadosList").then((m) => ({
-      default: m.ResponsavelFilaCooperadosList,
-    })),
-  { loading: () => <div className="py-6 text-center text-sm text-gray-500">Carregando fila…</div> }
 );
 
 const ResponsavelAdicionarImagens = dynamic(() => import("@/components/notas/ResponsavelAdicionarImagens"), { loading: () => <p role="status">Abrindo envio de imagens…</p> });
@@ -4767,7 +4760,7 @@ export default function NotasPedidoStaffMain() {
               </div>
 
               {vistaConteudo === "fila" && (
-                <div>
+                <div data-staff-queue-ready>
                   <h2 className="text-sm font-semibold text-gray-800 mb-2">
                     Cooperados com entrega pendente
                   </h2>
@@ -4909,7 +4902,7 @@ export default function NotasPedidoStaffMain() {
                 </Button>
               </div>
             ) : (
-              <div className="rounded-2xl border border-green-200 bg-green-50/60 px-5 py-6 text-center">
+              <div data-staff-queue-ready className="rounded-2xl border border-green-200 bg-green-50/60 px-5 py-6 text-center">
                 <CheckCircle size={32} className="mx-auto text-green-600 mb-2" />
                 <p className="text-base font-semibold text-green-900">Tudo em dia</p>
                 <p className="text-sm text-green-800/80 mt-1 max-w-md mx-auto">

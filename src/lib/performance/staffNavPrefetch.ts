@@ -1,6 +1,7 @@
 import type { CooperadoNavPrefetchRouter } from "@/lib/performance/cooperadoNavPrefetch";
 import { isStaffMobileViewportActive } from "@/lib/performance/staffMobileViewport";
 import { staffGestaoPerfilPrefetchNavDelayMs } from "@/lib/staff/staffGestaoPerfilDesktop";
+import { warmStaffTab } from "@/lib/performance/staffTabPointerWarmup";
 
 /** Rotas do dia do responsável — Início, Conferir, Pagar, Livro. */
 export const STAFF_NAV_PREFETCH_PRIORITY: readonly string[] = [
@@ -60,6 +61,7 @@ export function scheduleStaffNavPrefetchDesktop(router: CooperadoNavPrefetchRout
 }
 
 const mobileSchedules = new WeakMap<CooperadoNavPrefetchRouter, { users: number; stop: () => void }>();
+const mobilePriority = ["/notas-pedido", "/dashboard", "/ficha-corrida", "/livro-caixa", "/cooperados"] as const;
 
 /** Um único aquecimento gradual; nunca importa seis telas pesadas simultaneamente. */
 export function scheduleStaffNavPrefetchEarly(router: CooperadoNavPrefetchRouter): () => void {
@@ -75,13 +77,16 @@ export function scheduleStaffNavPrefetchEarly(router: CooperadoNavPrefetchRouter
   const tick = () => {
     if (cancelled) return;
     if (document.visibilityState === "visible") {
-      const href = STAFF_NAV_PREFETCH_PRIORITY[index++];
+      const href = mobilePriority[index++];
       if (!href) return;
-      if (href !== window.location.pathname) prefetchStaffRoute(router, href);
+      if (href !== window.location.pathname) {
+        prefetchStaffRoute(router, href);
+        warmStaffTab(href);
+      }
     }
-    if (index < STAFF_NAV_PREFETCH_PRIORITY.length) timer = window.setTimeout(tick, 1_500);
+    if (index < mobilePriority.length) timer = window.setTimeout(tick, 1_250);
   };
-  timer = window.setTimeout(tick, 4_000);
+  timer = window.setTimeout(tick, 800);
   const entry = { users: 1, stop: () => { cancelled = true; window.clearTimeout(timer); } };
   mobileSchedules.set(router, entry);
   return () => { if (--entry.users === 0) { entry.stop(); mobileSchedules.delete(router); } };

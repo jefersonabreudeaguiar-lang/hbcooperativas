@@ -54,6 +54,7 @@ import { isCooperadoBottomTabPath } from "@/lib/performance/cooperadoBottomTabRo
 import { isStaffBottomTabPath } from "@/lib/performance/staffBottomTabRoutes";
 import { useStaffEffectiveTabPath } from "@/hooks/useStaffEffectiveTabPath";
 import {
+  clearStaffOptimisticTab,
   setStaffOptimisticTab,
 } from "@/lib/performance/staffOptimisticTabNavigation";
 import { tryStaffCachedInstantTabSwitch } from "@/lib/performance/staffPinnedTabFastPath";
@@ -82,7 +83,8 @@ import type { MobileTabScrollMode } from "@/lib/performance/mobileTabScrollMemor
 import { CooperadoApresentacaoFinanceiraGate } from "@/components/cooperado/CooperadoApresentacaoFinanceiraGate";
 import { applyCooperadoMobilePilotPerfDomFlag } from "@/lib/cooperado/cooperadoMobilePilotPerf";
 import { CooperadoMobileTabKeepAlive } from "@/components/performance/CooperadoMobileTabKeepAlive";
-import { StaffMobileTabKeepAlive } from "@/components/performance/StaffMobileTabKeepAlive";
+import { isStaffRetainedPanel, StaffMobileTabKeepAlive } from "@/components/performance/StaffMobileTabKeepAlive";
+import { isStaffMobileTabKeepAliveEnabled, STAFF_TAB_PIN_HREFS } from "@/lib/performance/staffMobileTabKeepAlive";
 import { CooperadoPwaResumeLifecycle } from "@/components/cooperado/CooperadoPwaResumeLifecycle";
 import { CooperadoJefersonDuplaEntradaAutoAtualizar } from "@/components/cooperado/CooperadoJefersonDuplaEntradaAutoAtualizar";
 import { CooperadoJefersonAbaDadosReaisLifecycle } from "@/components/cooperado/CooperadoJefersonAbaDadosReaisLifecycle";
@@ -401,7 +403,9 @@ export function MobileNav() {
                   ? item.href === COOPERADO_FINANCEIRO_TAB_HREF ||
                     isCooperadoBottomTabPath(item.href) ||
                     item.href === COOPERADO_PILOT_HB_PAY_TAB_HREF
-                  : !responsavelNav && (isStaffBottomTabPath(item.href) || item.href === "/notas-pedido")
+                  : responsavelNav
+                    ? STAFF_TAB_PIN_HREFS.some((href) => href === item.href)
+                    : isStaffBottomTabPath(item.href)
               }
               onTouchStart={() => {
                 if (responsavelNav) return;
@@ -432,7 +436,10 @@ export function MobileNav() {
               }}
               onPointerDown={(e) => {
                 if (responsavelNav) {
-                  if (!active && e.isPrimary && e.button === 0) prefetchStaffRoute(router, item.href);
+                  if (!active && e.isPrimary && e.button === 0) {
+                    prefetchStaffRoute(router, item.href);
+                    staffTabWarmOnPointerDown(item.href);
+                  }
                   return;
                 }
                 if (isCooperadoNav && isCooperadoBottomTabPath(item.href)) {
@@ -454,6 +461,22 @@ export function MobileNav() {
                     /* ignore */
                   }
                 }
+              }}
+              onNavigate={() => {
+                if (!responsavelNav) return;
+                if (pathname === item.href || !isStaffMobileTabKeepAliveEnabled() ||
+                    !isStaffRetainedPanel(pathname) || !isStaffRetainedPanel(item.href)) {
+                  clearStaffOptimisticTab();
+                  return;
+                }
+                const nav = document.documentElement.dataset;
+                const started = String(performance.now());
+                nav.staffTabRequested = item.href;
+                nav.staffTabRequestedAt = started;
+                setStaffOptimisticTab(item.href);
+                window.setTimeout(() => {
+                  if (nav.staffTabRequestedAt === started) clearStaffOptimisticTab(item.href);
+                }, 15_000);
               }}
               onClick={(e) => {
                 if (isCooperadoNav && pilotPayTab) {
