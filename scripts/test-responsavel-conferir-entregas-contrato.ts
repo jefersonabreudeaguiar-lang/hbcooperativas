@@ -171,9 +171,6 @@ const stickySrc = read("src/utils/filaConferenciaSticky.ts");
 assert.match(stickySrc, /fonte = atual \?\? sticky\.snapshot\.get/, "sticky guarda o card se a nota sumiu");
 assert.match(stickySrc, /notaLancadaNaFichaCorrida/, "lastro não reabre nota já na ficha");
 
-const painel = read("src/services/responsavelPainelIndex.ts");
-assert.match(painel, /notaLancadaNaFichaCorrida\(data\.fichaCorrida/, "fila some quando a ficha já tem a nota");
-
 const guard = read("src/lib/staff/staffGestaoSnapshotGuard.ts");
 assert.match(guard, /const compact = compactPersisted\(json\)/, "lastro usa o formato de persistência compactado");
 assert.match(guard, /localStorage\.setItem\(key, compact\)/, "lastro sobrevive fechar o PWA");

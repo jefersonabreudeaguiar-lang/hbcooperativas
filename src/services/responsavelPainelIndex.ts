@@ -34,9 +34,9 @@ import { resolverNomeCooperadoGestao } from "@/lib/cooperado/cooperadoNomeOperac
 import { nomeCooperadoSnapshotUtilizavel, notaPertenceCooperativa } from "@/utils/fotoEntrega";
 import {
   isNotaStatusDowngrade,
+  isNotaSaiuDaFilaConferencia,
   notaElegivelParaFilaConferenciaResponsavel,
   notaLancadaNaFichaCorrida,
-  notaResolvidaForaDaFilaConferir,
   protectNotaAgainstStatusDowngrade,
   sanitizarNotaParaFilaConferencia,
 } from "@/utils/notaStatus";
@@ -50,8 +50,6 @@ type PainelCache = {
   revision: number;
   coopId: string;
   filaNotas: NotaPedido[];
-  cooperadosPagar: Cooperado[];
-  cooperadosPagarCount: number;
 };
 
 let painelCache: PainelCache | null = null;
@@ -838,13 +836,13 @@ function enriquecerNotaFilaComNomeGestao(data: AppData, nota: NotaPedido, coopId
 
 function coletarFilaNotasConferir(data: AppData, coopId: string): NotaPedido[] {
   const excluidas = idsNotasPedidoExcluidas(data, coopId);
+  const notasNaFicha = new Set((data.fichaCorrida ?? []).map((f) => f.notaPedidoId));
   const filaNotas: NotaPedido[] = [];
   for (const n of data.notasPedido ?? []) {
-    if (notaLancadaNaFichaCorrida(data.fichaCorrida, n.id)) continue;
+    if ((n.id && notasNaFicha.has(n.id)) || excluidas.has(n.id)) continue;
     const candidata = enriquecerNotaFilaComNomeGestao(data, n, coopId);
     if (!notaElegivelParaFilaConferenciaResponsavel(candidata)) continue;
     if (!notaPertenceCooperativa(data, n, coopId)) continue;
-    if (excluidas.has(n.id)) continue;
     filaNotas.push(candidata);
   }
   filaNotas.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
@@ -852,45 +850,37 @@ function coletarFilaNotasConferir(data: AppData, coopId: string): NotaPedido[] {
 }
 
 function buildPainelCache(data: AppData, live: AppData, coopId: string): PainelCache {
-  const evidencia = {
-    notasPedido: [...(live.notasPedido ?? []), ...(data.notasPedido ?? [])],
-    fichaCorrida: [...(live.fichaCorrida ?? []), ...(data.fichaCorrida ?? [])],
-  };
+  const notasNaFicha = new Set<string>();
+  const primeiroStatusPorNota = new Map<string, NotaPedido["status"]>();
+  for (const snapshot of [live, data]) {
+    for (const f of snapshot.fichaCorrida ?? []) {
+      if (f.notaPedidoId) notasNaFicha.add(f.notaPedidoId);
+    }
+    for (const n of snapshot.notasPedido ?? []) {
+      if (!primeiroStatusPorNota.has(n.id)) primeiroStatusPorNota.set(n.id, n.status);
+    }
+  }
+  const notaResolvida = (id: string) =>
+    Boolean(id) &&
+    (notasNaFicha.has(id) || isNotaSaiuDaFilaConferencia(primeiroStatusPorNota.get(id)));
   const byId = new Map<string, NotaPedido>();
   for (const n of coletarFilaNotasConferir(data, coopId)) {
-    if (notaResolvidaForaDaFilaConferir(evidencia, n.id)) continue;
+    if (notaResolvida(n.id)) continue;
     byId.set(n.id, n);
   }
   for (const n of coletarFilaNotasConferir(live, coopId)) {
     if (byId.has(n.id)) continue;
-    if (notaResolvidaForaDaFilaConferir(evidencia, n.id)) continue;
+    if (notaResolvida(n.id)) continue;
     byId.set(n.id, n);
   }
   const filaNotas = [...byId.values()].sort(
     (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
   );
 
-  const dataPagar = appDataParaLeituraFichaEmAbertoResponsavel(live, coopId);
-  const candidatos = candidatosCooperadoPagamento(dataPagar, coopId);
-  const cooperadosPagar: Cooperado[] = [];
-  if (candidatos.size > 0) {
-    for (const c of listCooperadosDaCooperativa(dataPagar, coopId)) {
-      if (!candidatos.has(c.id)) continue;
-      if (
-        cooperadoPendentePagamentoResponsavel(dataPagar, c.id, undefined, coopId) ||
-        cooperadoTemNotaConferidaSemPix(dataPagar, c.id, coopId)
-      ) {
-        cooperadosPagar.push(c);
-      }
-    }
-  }
-
   return {
     revision: getDataRevision(),
     coopId,
     filaNotas,
-    cooperadosPagar,
-    cooperadosPagarCount: cooperadosPagar.length,
   };
 }
 
