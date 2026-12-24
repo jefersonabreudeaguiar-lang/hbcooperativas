@@ -34,6 +34,7 @@ import { resolverNomeCooperadoGestao } from "@/lib/cooperado/cooperadoNomeOperac
 import { nomeCooperadoSnapshotUtilizavel, notaPertenceCooperativa } from "@/utils/fotoEntrega";
 import {
   isNotaStatusDowngrade,
+  isNotaRelancamentoIntencional,
   isNotaSaiuDaFilaConferencia,
   notaElegivelParaFilaConferenciaResponsavel,
   notaLancadaNaFichaCorrida,
@@ -49,6 +50,7 @@ import { formatMesesReferenciaRotulo, formatMesReferencia } from "@/utils/format
 type PainelCache = {
   revision: number;
   coopId: string;
+  source: AppData;
   filaNotas: NotaPedido[];
 };
 
@@ -57,6 +59,7 @@ let painelCache: PainelCache | null = null;
 type GestaoLeituraCacheFootprint = {
   revision: number;
   coopId: string;
+  source: AppData;
   pix: number;
   fichas: number;
   notas: number;
@@ -89,6 +92,7 @@ function gestaoLeituraCacheFootprint(
   return {
     revision: getDataRevision(),
     coopId,
+    source: data,
     pix: lastro.pix,
     fichas: lastro.fichas,
     notas: lastro.notas,
@@ -104,6 +108,7 @@ function gestaoLeituraCacheHit(
     cache !== null &&
     cache.revision === fp.revision &&
     cache.coopId === fp.coopId &&
+    cache.source === fp.source &&
     cache.pix === fp.pix &&
     cache.fichas === fp.fichas &&
     cache.notas === fp.notas &&
@@ -114,6 +119,7 @@ function gestaoLeituraCacheHit(
 type RelatorioAbertoCache = {
   revision: number;
   coopId: string;
+  source: AppData;
   pix: number;
   fichas: number;
   notas: number;
@@ -851,26 +857,35 @@ function coletarFilaNotasConferir(data: AppData, coopId: string): NotaPedido[] {
 
 function buildPainelCache(data: AppData, live: AppData, coopId: string): PainelCache {
   const notasNaFicha = new Set<string>();
-  const primeiroStatusPorNota = new Map<string, NotaPedido["status"]>();
+  const encerradas = new Map<string, NotaPedido[]>();
   for (const snapshot of [live, data]) {
     for (const f of snapshot.fichaCorrida ?? []) {
       if (f.notaPedidoId) notasNaFicha.add(f.notaPedidoId);
     }
     for (const n of snapshot.notasPedido ?? []) {
-      if (!primeiroStatusPorNota.has(n.id)) primeiroStatusPorNota.set(n.id, n.status);
+      if (!isNotaSaiuDaFilaConferencia(n.status)) continue;
+      const anteriores = encerradas.get(n.id);
+      if (anteriores) anteriores.push(n);
+      else encerradas.set(n.id, [n]);
+    }
+    for (const pagamento of snapshot.pagamentosCooperado ?? []) {
+      if (pagamento.cooperativaId !== coopId || pagamento.status !== "confirmado") continue;
+      for (const id of pagamento.notaPedidoIds ?? []) notasNaFicha.add(id);
     }
   }
-  const notaResolvida = (id: string) =>
-    Boolean(id) &&
-    (notasNaFicha.has(id) || isNotaSaiuDaFilaConferencia(primeiroStatusPorNota.get(id)));
+  const notaResolvida = (nota: NotaPedido) =>
+    Boolean(nota.id) &&
+    (notasNaFicha.has(nota.id) || encerradas.get(nota.id)?.some(
+      (finalizada) => finalizada.status === "pago" || !isNotaRelancamentoIntencional(finalizada, nota)
+    ));
   const byId = new Map<string, NotaPedido>();
   for (const n of coletarFilaNotasConferir(data, coopId)) {
-    if (notaResolvida(n.id)) continue;
+    if (notaResolvida(n)) continue;
     byId.set(n.id, n);
   }
   for (const n of coletarFilaNotasConferir(live, coopId)) {
     if (byId.has(n.id)) continue;
-    if (notaResolvida(n.id)) continue;
+    if (notaResolvida(n)) continue;
     byId.set(n.id, n);
   }
   const filaNotas = [...byId.values()].sort(
@@ -880,13 +895,14 @@ function buildPainelCache(data: AppData, live: AppData, coopId: string): PainelC
   return {
     revision: getDataRevision(),
     coopId,
+    source: live,
     filaNotas,
   };
 }
 
 function getPainelCache(data: AppData, coopId: string): PainelCache {
   const revision = getDataRevision();
-  if (painelCache && painelCache.revision === revision && painelCache.coopId === coopId) {
+  if (painelCache && painelCache.revision === revision && painelCache.coopId === coopId && painelCache.source === data) {
     return painelCache;
   }
   painelCache = buildPainelCache(appDataParaConferirLeitura(data, coopId), data, coopId);
@@ -1115,6 +1131,7 @@ export function getRelatorioLancamentosEmAbertoResponsavel(
     relatorioAbertoCache &&
     relatorioAbertoCache.revision === revision &&
     relatorioAbertoCache.coopId === coopId &&
+    relatorioAbertoCache.source === dataAberto &&
     relatorioAbertoCache.pix === lastro.pix &&
     relatorioAbertoCache.fichas === lastro.fichas &&
     relatorioAbertoCache.notas === lastro.notas
@@ -1139,6 +1156,7 @@ export function getRelatorioLancamentosEmAbertoResponsavel(
   relatorioAbertoCache = {
     revision,
     coopId,
+    source: dataAberto,
     pix: lastro.pix,
     fichas: lastro.fichas,
     notas: lastro.notas,

@@ -70,6 +70,11 @@ export function buildPendentesEstaveisConferencia(
 ): NotaPedido[] {
   const notasById = new Map<string, NotaPedido>();
   for (const n of data.notasPedido ?? []) notasById.set(n.id, n);
+  const notasPagas = new Set<string>();
+  for (const pagamento of data.pagamentosCooperado ?? []) {
+    if (pagamento.cooperativaId !== coopId || pagamento.status !== "confirmado") continue;
+    for (const id of pagamento.notaPedidoIds ?? []) notasPagas.add(id);
+  }
 
   for (const id of [...sticky.ids]) {
     if (coopId && isNotaPedidoExcluida(data, id, coopId)) {
@@ -77,7 +82,7 @@ export function buildPendentesEstaveisConferencia(
       sticky.snapshot.delete(id);
       continue;
     }
-    if (pendingDeleteIds.has(id)) {
+    if (pendingDeleteIds.has(id) || notasPagas.has(id)) {
       sticky.ids.delete(id);
       sticky.snapshot.delete(id);
       continue;
@@ -96,6 +101,7 @@ export function buildPendentesEstaveisConferencia(
 
   const byId = new Map<string, NotaPedido>();
   for (const n of pendentesTodas) {
+    if (notasPagas.has(n.id)) continue;
     if (notaLancadaNaFichaCorrida(data.fichaCorrida, n.id)) continue;
     byId.set(n.id, n);
   }
