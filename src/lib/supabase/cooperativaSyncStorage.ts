@@ -111,7 +111,8 @@ async function uploadJson(
   supabase: SupabaseClient,
   cnpj: string,
   file: string,
-  payload: unknown
+  payload: unknown,
+  upsert = true
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   await ensureBucket(supabase);
   const body = JSON.stringify(payload);
@@ -125,13 +126,27 @@ async function uploadJson(
   const { error } = await supabase.storage.from(BUCKET).upload(path(cnpj, file), body, {
     contentType: "application/json",
     cacheControl: "0",
-    upsert: true,
+    upsert,
   });
   if (error) {
     console.error(`[cooperativa-sync/upload/${file}]`, error.message);
     return { ok: false, error: error.message || "Erro ao sincronizar dados na nuvem." };
   }
   return { ok: true };
+}
+
+export function fetchFechamentoMensalSync(
+  supabase: SupabaseClient, cnpj: string, mes: string, kind: "revisao" | "aprovacao"
+) {
+  return fetchJson<import("@/types").FechamentoMensal>(supabase, cnpj, `fechamento/${mes}/${kind}.json`);
+}
+
+export function uploadFechamentoMensalSync(
+  supabase: SupabaseClient, cnpj: string, fechamento: import("@/types").FechamentoMensal
+) {
+  const revisao = fechamento.status === "revisado";
+  const kind = revisao ? "revisao" : "aprovacao";
+  return uploadJson(supabase, cnpj, `fechamento/${fechamento.mesReferencia}/${kind}.json`, fechamento, revisao);
 }
 
 async function fetchJson<T>(supabase: SupabaseClient, cnpj: string, file: string): Promise<T | null> {

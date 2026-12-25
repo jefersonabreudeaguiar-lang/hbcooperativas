@@ -17,6 +17,7 @@ import { resolveCooperativaCnpj } from "@/services/notaPedidoCloudService";
 import {
   pushCooperativaProfileToCloud,
   pushOperacionalToCloud,
+  syncCooperativaProfileFromCloud,
 } from "@/services/cooperativaSyncCloudService";
 import { ensureMensalidadeCooperado, aplicarConfigMensalidadeCooperativa, mergeConfigMensalidadeCooperativa, getConfigMensalidadeCooperativa } from "@/services/mensalidadeService";
 import { formatCurrency } from "@/utils/format";
@@ -51,6 +52,13 @@ export default function MeuPerfilPage() {
 
   const coopId = user && data ? getUserCooperativaId(user, data) : undefined;
   const cooperativa = data && coopId ? getCooperativaById(data, coopId) : undefined;
+  const profileCnpj = cooperativa?.cnpj;
+
+  useEffect(() => {
+    if (profileCnpj && user && isDiretoriaRole(user.role)) {
+      void syncCooperativaProfileFromCloud(profileCnpj);
+    }
+  }, [profileCnpj, user]);
 
   useEffect(() => {
     if (user && (isCooperado || !isDiretoriaRole(user.role))) {

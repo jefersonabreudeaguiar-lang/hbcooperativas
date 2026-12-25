@@ -1857,7 +1857,7 @@ export async function lookupCooperativaByCnpjAsync(
     if (cloud) {
       updateData((d) => ({
         ...d,
-        cooperativas: mergeCooperativaIntoData(d.cooperativas, cloud),
+        cooperativas: mergeCooperativaIntoData(d.cooperativas, cloud, true),
       }));
     }
 
@@ -1961,7 +1961,7 @@ export async function registerCooperado(input: RegisterCooperadoInput): Promise<
     if (cloud) {
       updateData((d) => ({
         ...d,
-        cooperativas: mergeCooperativaIntoData(d.cooperativas, cloud),
+        cooperativas: mergeCooperativaIntoData(d.cooperativas, cloud, true),
       }));
       cooperativa = cloud;
     }

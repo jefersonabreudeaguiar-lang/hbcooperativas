@@ -341,13 +341,19 @@ export function mergeCobrancaSaas(
 /** Sincroniza cooperativa da nuvem para o armazenamento local. */
 export function mergeCooperativaIntoData(
   cooperativas: Cooperativa[],
-  cloudCoop: Cooperativa
+  cloudCoop: Cooperativa,
+  publicLookup = false
 ): Cooperativa[] {
   const idx = cooperativas.findIndex(
     (c) => c.id === cloudCoop.id || normalizeCnpj(c.cnpj) === normalizeCnpj(cloudCoop.cnpj)
   );
   if (idx >= 0) {
     const cur = cooperativas[idx];
+    if (publicLookup) {
+      const next = [...cooperativas];
+      next[idx] = { ...cur, nome: cloudCoop.nome, status: cloudCoop.status };
+      return next;
+    }
     const tLocal = cur.updatedAt ? new Date(cur.updatedAt).getTime() : 0;
     const tCloud = cloudCoop.updatedAt ? new Date(cloudCoop.updatedAt).getTime() : 0;
     let mensalidadeConfig = mergeMensalidadeConfig(
