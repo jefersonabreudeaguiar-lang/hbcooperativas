@@ -11,6 +11,7 @@ import {
   COOPERADO_FINANCEIRO_FOTO_A_RECEBER_LABEL,
   COOPERADO_FOTOS_FICHA_CONTRATO_VERSION,
   mesclarResumosFichaCompletaFontes,
+  mesclarResumosEntregasComHistorico,
   mesclarResumosFichaComMesesAnteriores,
   particionarResumosFotosPorAberto,
   resumosFotosAPartirDeResumos,
@@ -74,6 +75,13 @@ const mesclado = mesclarResumosFichaCompletaFontes(
   [resumo("2026-09", true)]
 );
 assert.deepEqual(mesclado.map((r) => r.mesReferencia), ["2026-10", "2026-09"]);
+
+const pendenteCache: ResumoMesEntregasCooperado = { ...aberto, emAnalise: 1, valorAReceber: 0,
+  notas: [{ ...aberto.notas[0], status: "aguardando_conferencia" }] };
+assert.deepEqual(mesclarResumosEntregasComHistorico([], [pendenteCache]), []);
+assert.deepEqual(mesclarResumosEntregasComHistorico([aberto], [{ ...pendenteCache,
+  notas: [...pendenteCache.notas, ...pendenteCache.notas] }]), [aberto]);
+assert.deepEqual(mesclarResumosEntregasComHistorico([pendenteCache], [anterior]), [pendenteCache, anterior]);
 
 const financeiroNav = read("src/components/cooperado/CooperadoFinanceiroSecoesNav.tsx");
 assert.match(financeiroNav, /COOPERADO_FINANCEIRO_FOTO_A_RECEBER_LABEL/);

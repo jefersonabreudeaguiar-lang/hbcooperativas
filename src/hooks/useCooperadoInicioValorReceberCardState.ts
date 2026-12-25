@@ -43,7 +43,7 @@ import {
   resolveParidadeFromFichaResumoSnapshot,
 } from "@/lib/cooperado/cooperadoPwaFichaResumoSnapshot";
 import {
-  aplicarDebitoHbHibridoNoValor,
+  aplicarDebitoHbHibridoNaParidade,
   escolherDebitoHbHibrido,
   linhasOverlayDebitoHbAReceber,
 } from "@/lib/hb-credit/hbAReceberHibrido";
@@ -66,6 +66,7 @@ import { rematerializarCooperadoValorCardLeve } from "@/lib/cooperado/cooperadoG
 import { useCooperadoInicioAberturaQuiescenceActive } from "@/hooks/useCooperadoInicioAberturaQuiescenceActive";
 import { scheduleCooperadoBicHybridIdleTask } from "@/lib/cooperado/cooperadoBicHybridLight";
 import { useAuth } from "@/modules/auth/AuthProvider";
+import { useCooperadoFinanceiroRemoto } from "@/hooks/useCooperadoFinanceiroRemoto";
 import { cooperadoPwaFinanceiroSnapshotsAusentes } from "@/lib/cooperado/cooperadoPwaMessengerSnapshotHydrate";
 import { cooperadoTemDadosFinanceirosMinimos } from "@/lib/cooperado/cooperadoTemDadosFinanceirosMinimos";
 import { cooperadoFinanceiroDesatualizado } from "@/services/fichaSyncGuard";
@@ -111,6 +112,10 @@ export function useCooperadoInicioValorReceberCardState(input: {
   atualizando: boolean;
 } {
   const { user: sessionUser } = useAuth();
+  const financeiroRemoto = useCooperadoFinanceiroRemoto({
+    active: sessionUser?.role === "cooperado" && input.tabAtiva !== false,
+    userId: sessionUser?.id, cooperadoId: input.cooperadoId, cooperativaId: input.cooperativaId,
+  });
   const inicioAberturaQuiet = useCooperadoInicioAberturaQuiescenceActive();
   const latchRef = useRef<InicioCardLatchState | null>(null);
   const tenantKeyRef = useRef("");
@@ -166,13 +171,18 @@ export function useCooperadoInicioValorReceberCardState(input: {
     if (!leituraSomentePwa && !gaAuto) return;
     const onRefresh = () => {
       setPersistidoTick((n) => n + 1);
+    };
+    // A completed snapshot only repaints. Rebuilding here would emit this same
+    // event again and synchronously recurse until the renderer stops responding.
+    const onHbDebitChange = () => {
+      onRefresh();
       if (gaAuto && sessionUser) rematerializarCooperadoValorCardLeve(sessionUser);
     };
     window.addEventListener(COOPERADO_PWA_LEVE_UI_SNAPSHOT_REFRESH_EVENT, onRefresh);
-    window.addEventListener(HB_A_RECEBER_HIBRIDO_EVENT, onRefresh);
+    window.addEventListener(HB_A_RECEBER_HIBRIDO_EVENT, onHbDebitChange);
     return () => {
       window.removeEventListener(COOPERADO_PWA_LEVE_UI_SNAPSHOT_REFRESH_EVENT, onRefresh);
-      window.removeEventListener(HB_A_RECEBER_HIBRIDO_EVENT, onRefresh);
+      window.removeEventListener(HB_A_RECEBER_HIBRIDO_EVENT, onHbDebitChange);
     };
   }, [leituraSomentePwa, sessionUser?.id, sessionUser?.role]);
 
@@ -666,6 +676,10 @@ export function useCooperadoInicioValorReceberCardState(input: {
 
   const snapshotExibido = useMemo(() => {
     if (skipBicMotor) return SNAPSHOT_VAZIO;
+    if (financeiroRemoto) {
+      const p = financeiroRemoto.paridade;
+      return { mesLabel: p.mesLabel || "—", valor: p.valorLiquido, valorRecibo: p.consolidado.aguardandoAssinatura ? p.valorLiquido : 0, aguardandoAssinatura: p.consolidado.aguardandoAssinatura };
+    }
     let base = resolved.display;
     if (
       !cooperadoMotorTemObrigacaoReceber(base) &&
@@ -683,9 +697,11 @@ export function useCooperadoInicioValorReceberCardState(input: {
     let fichaMes = fichaSnap?.paridade?.mesLabel ?? fichaSnap?.consolidado?.mesLabel;
     const overlayLinhas = linhasOverlayDebitoHbAReceber(input.cooperadoId, coopId);
     let extrasFicha = fichaSnap?.paridade?.descontosExtras ?? [];
+    let paridadeBase = fichaSnap?.paridade;
     let permitirQuedaPorHb = false;
     if (isAppDataWarm() && coopId) {
       const live = cooperadoLeituraFinanceiraExibicao(getData(), input.cooperadoId, coopId);
+      paridadeBase = live;
       extrasFicha = live.descontosExtras;
       const temDebitoHb = live.descontosExtras.some((d) => d.tipo === "conta_coop");
       if (live.valorLiquido > fichaValor) {
@@ -702,11 +718,16 @@ export function useCooperadoInicioValorReceberCardState(input: {
       linhasOverlay: overlayLinhas,
     });
     if (hibrido.fonte === "overlay" && hibrido.valorReais > 0.005) {
-      const baseValor = cooperadoMotorTemObrigacaoReceber(base) ? base.valor : fichaValor;
-      const alvo = aplicarDebitoHbHibridoNoValor(baseValor > 0.005 ? baseValor : fichaValor, hibrido.valorReais);
-      if (alvo + 0.005 < (base.valor ?? 0) || alvo + 0.005 < fichaValor) {
-        fichaValor = alvo;
-        permitirQuedaPorHb = alvo > 0.005;
+      // O card persistido já é líquido. Nunca descontar novamente dele ao remontar a aba.
+      // Sem a base detalhada, preserva a leitura conhecida até a resposta da nuvem.
+      if (paridadeBase?.resumo && Number.isFinite(paridadeBase.resumo.valorEntregas)) {
+        const recalculada = aplicarDebitoHbHibridoNaParidade(paridadeBase, overlayLinhas);
+        return {
+          mesLabel: recalculada.mesLabel || base.mesLabel,
+          valor: recalculada.valorLiquido,
+          valorRecibo: 0,
+          aguardandoAssinatura: false,
+        };
       }
     } else if (hibrido.fonte === "ficha" && hibrido.valorReais > 0.005) {
       permitirQuedaPorHb = fichaValor > 0.005;
@@ -721,6 +742,7 @@ export function useCooperadoInicioValorReceberCardState(input: {
     appDataWarmKey,
     hbDescontosRevision,
     skipBicMotor,
+    financeiroRemoto,
   ]);
 
   useEffect(() => {
@@ -782,6 +804,6 @@ export function useCooperadoInicioValorReceberCardState(input: {
 
   return {
     snapshot: snapshotExibido,
-    atualizando,
+    atualizando: financeiroRemoto ? false : atualizando,
   };
 }

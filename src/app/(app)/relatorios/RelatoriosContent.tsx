@@ -65,6 +65,7 @@ import {
 } from "@/utils/relatorioHtml";
 import { ModalEmitirRelatorio, buildEmissorFromUser } from "@/components/relatorios/ModalEmitirRelatorio";
 import { EntregasPorItensPainel } from "@/components/relatorios/EntregasPorItensPainel";
+import { ExtratoAnualCooperadoPanel } from "@/components/relatorios/ExtratoAnualCooperadoPanel";
 import type { EmissorRelatorio } from "@/types";
 import { formatCurrency, formatDate, formatMesReferencia, getCurrentMesReferencia } from "@/utils/format";
 import { getCooperadoNome } from "@/utils/calculations";
@@ -73,6 +74,7 @@ import { getRelatorioVotacoes } from "@/services/votacaoService";
 import {
   calcularConciliacaoMensal,
   getDemonstrativoPagamentosMes,
+  listMesesConciliacao,
 } from "@/services/conciliacaoMensalService";
 import {
   auditLogParaExportacao,
@@ -112,6 +114,7 @@ const RELATORIOS: ReportDef[] = [
   { id: "fechamento_mensal", label: "Fechamento Mensal", grupo: "Financeiro", audience: "ambos" },
   { id: "entregas_instituicao", label: "Entregas por Instituição (mês)", grupo: "Entregas e contratos", audience: "gestao" },
   { id: "entregas_por_itens", label: "Item por mês (em aberto)", grupo: "Entregas e contratos", audience: "ambos" },
+  { id: "extrato_anual", label: "Extrato anual por cooperado", grupo: "Entregas e contratos", audience: "ambos" },
   { id: "atingimento_cronograma", label: "Atingimento do Cronograma", grupo: "Entregas e contratos", audience: "gestao" },
   { id: "vendas_pnae", label: "Vendas ao PNAE (mês)", grupo: "Entregas e contratos", audience: "gestao" },
   { id: "descontos_aplicados", label: "Descontos Aplicados (mês)", grupo: "Transparência", audience: "ambos" },
@@ -170,6 +173,13 @@ export default function RelatoriosPage() {
   const [urlSynced, setUrlSynced] = useState(false);
   const tipoAnteriorRef = useRef<string>("");
 
+  const mesesEmAberto = useMemo(
+    () => data && RELATORIOS_MESES_MULTIPLOS.has(tipo)
+      ? listarMesesComDebitoCooperativa(data, coopId)
+      : [],
+    [data, coopId, tipo],
+  );
+
   const relatorioUsaContaCoop =
     tipo === "pagar_cooperado" || tipo === "resumo_financeiro_aberto";
 
@@ -181,10 +191,9 @@ export default function RelatoriosPage() {
 
   const aplicarPadraoEntregasPorItensEmAberto = useCallback(() => {
     if (!data) return;
-    const mesesAberto = listarMesesComDebitoCooperativa(data, coopId);
-    setMesesEntregasItens(mesesAberto.length > 0 ? mesesAberto : [mes]);
+    setMesesEntregasItens(mesesEmAberto.length > 0 ? mesesEmAberto : [mes]);
     setApenasPendenteItens(true);
-  }, [data, coopId, mes]);
+  }, [data, mesesEmAberto, mes]);
 
   const syncRelatorioUrl = useCallback(
     (nextTipo: string, nextMes: string, nextMesesItens?: string[], nextPendenteItens?: boolean) => {
@@ -198,9 +207,12 @@ export default function RelatoriosPage() {
       if (RELATORIOS_MESES_MULTIPLOS.has(nextTipo) && nextPendenteItens) {
         params.set("pendente", "1");
       }
-      router.replace(`/relatorios?${params.toString()}`, { scroll: false });
+      const search = `?${params.toString()}`;
+      if (window.location.pathname === "/relatorios" && window.location.search !== search) {
+        window.history.replaceState(null, "", search);
+      }
     },
-    [router]
+    []
   );
 
   useEffect(() => {
@@ -211,8 +223,9 @@ export default function RelatoriosPage() {
 
   const meses = useMemo(() => {
     if (!data) return [getCurrentMesReferencia()];
+    if (user?.role === "contador" && coopId) return listMesesConciliacao(data, coopId);
     return listMesesComLancamentos(data);
-  }, [data]);
+  }, [data, coopId, user?.role]);
 
   const relatoriosVisiveis = useMemo(
     () => RELATORIOS.filter((r) => relatorioVisivel(user?.role, r)),
@@ -235,7 +248,7 @@ export default function RelatoriosPage() {
   }, [relatoriosVisiveis, tipo]);
 
   useEffect(() => {
-    if (!data || urlSynced) return;
+    if (!data || !user || urlSynced) return;
     const qTipo = searchParams.get("tipo");
     const qMes = searchParams.get("mes");
     const qMeses = searchParams.get("meses");
@@ -264,7 +277,7 @@ export default function RelatoriosPage() {
     }
     if (qPendente === "1") setApenasPendenteItens(true);
     setUrlSynced(true);
-  }, [data, searchParams, relatoriosVisiveis, urlSynced, coopId]);
+  }, [data, user, searchParams, relatoriosVisiveis, urlSynced, coopId]);
 
   useEffect(() => {
     if (!urlSynced) return;
@@ -295,18 +308,11 @@ export default function RelatoriosPage() {
 
   const mesesEntregasItensEfetivos = useMemo(() => {
     if (mesesEntregasItens.length > 0) return [...mesesEntregasItens].sort();
-    if (data && RELATORIOS_MESES_MULTIPLOS.has(tipo)) {
-      const abertos = listarMesesComDebitoCooperativa(data, coopId);
-      if (abertos.length > 0) return abertos;
-    }
+    if (mesesEmAberto.length > 0) return mesesEmAberto;
     return [mes];
-  }, [mesesEntregasItens, mes, data, coopId, tipo]);
+  }, [mesesEntregasItens, mes, mesesEmAberto]);
 
-  const mesesEntregasItensOpcoes = useMemo(() => {
-    if (!data) return meses;
-    const abertos = listarMesesComDebitoCooperativa(data, coopId);
-    return abertos.length > 0 ? abertos : meses;
-  }, [data, coopId, meses]);
+  const mesesEntregasItensOpcoes = mesesEmAberto.length > 0 ? mesesEmAberto : meses;
 
   const tituloRelatorio = RELATORIOS.find((r) => r.id === tipo)?.label ?? "Relatório";
 
@@ -399,7 +405,7 @@ export default function RelatoriosPage() {
       return gerarRelatorioConciliacaoHtml(data, conc, coop, emissor);
     }
     if (tipo === "demonstrativo_pagamentos") {
-      const linhas = getDemonstrativoPagamentosMes(data, mes);
+      const linhas = getDemonstrativoPagamentosMes(data, mes, coopId ?? undefined);
       return gerarRelatorioDemonstrativoPagamentosHtml(data, mes, linhas, emissor);
     }
     if (tipo === "razao_analitico") {
@@ -588,7 +594,7 @@ export default function RelatoriosPage() {
           coopId,
           cooperadoId || undefined
         );
-        headers = ["Cooperado", "CPF/CNPJ", "Período", "Produto", "Qtd", "Unidade", "Valor unit.", "Valor", "Líquido coop."];
+        headers = ["Cooperado", "CPF/CNPJ", "Período", "Produto", "Qtd", "Unidade", "Preço médio", "Valor", "Líquido coop."];
         for (const linha of r.linhas) {
           for (const item of linha.itens) {
             rows.push([
@@ -598,7 +604,7 @@ export default function RelatoriosPage() {
               item.produtoNome,
               String(item.quantidade),
               item.unidade,
-              String(item.precoUnitario),
+              String(Number(item.precoUnitario.toFixed(6))),
               String(item.valorBruto),
               String(linha.valorLiquido),
             ]);
@@ -800,7 +806,7 @@ export default function RelatoriosPage() {
       }
       case "conciliacao_mensal": {
         const conc = calcularConciliacaoMensal(data, mes, coopId ?? undefined);
-        headers = ["Verificação", "Fonte A", "Valor A", "Fonte B", "Valor B", "Diferença", "Status"];
+        headers = ["Verificação", "Fonte A", "Valor A", "Fonte B", "Valor B", "Diferença", "Status", "Detalhe"];
         rows = conc.linhas.map((l) => [
           l.label,
           l.labelA,
@@ -809,12 +815,13 @@ export default function RelatoriosPage() {
           String(l.valorB),
           String(l.diferenca),
           l.status,
+          l.detalhe ?? "",
         ]);
         break;
       }
       case "demonstrativo_pagamentos": {
         headers = ["Cooperado", "Bruto", "Desc. coop.", "Líquido", "Status", "Assinado", "Registrado por", "Data"];
-        rows = getDemonstrativoPagamentosMes(data, mes).map((p) => [
+        rows = getDemonstrativoPagamentosMes(data, mes, coopId ?? undefined).map((p) => [
           p.cooperadoNome,
           String(p.valorBruto),
           String(p.descontoCooperativa),
@@ -949,8 +956,13 @@ export default function RelatoriosPage() {
     setModalEmissao("print");
   };
 
-  if (!data || !user) return <PageSkeleton />;
+  if (!data || !user || !urlSynced) return <PageSkeleton />;
   if (!check("relatorios", "view")) return null;
+  if (tipo === "extrato_anual") {
+    return coopId ? <ExtratoAnualCooperadoPanel data={data} coopId={coopId} role={user.role}
+      podeExportar={check("relatorios", "export")} voltar={() => setTipo("resumo_financeiro")} />
+      : <p>Selecione a cooperativa para consultar o extrato anual.</p>;
+  }
 
   const renderRelatorio = () => {
     switch (tipo) {
@@ -1182,7 +1194,7 @@ export default function RelatoriosPage() {
                   <DataTable
                     data={linha.itens.map((item, idx) => ({
                       ...item,
-                      id: item.produtoInstituicaoId || String(idx),
+                      id: String(idx),
                     }))}
                     keyField="id"
                     emptyMessage="Sem itens."
@@ -1194,7 +1206,7 @@ export default function RelatoriosPage() {
                         render: (i) =>
                           `${i.quantidade.toLocaleString("pt-BR")} ${labelUnidade(i.unidade) || i.unidade}`,
                       },
-                      { key: "unit", label: "Preço unit.", render: (i) => formatCurrency(i.precoUnitario) },
+                      { key: "unit", label: "Preço médio", render: (i) => formatCurrency(i.precoUnitario) },
                       { key: "total", label: "Valor", render: (i) => formatCurrency(i.valorBruto) },
                     ]}
                   />
@@ -1714,7 +1726,7 @@ export default function RelatoriosPage() {
         );
       }
       case "demonstrativo_pagamentos": {
-        const linhas = getDemonstrativoPagamentosMes(data, mes);
+        const linhas = getDemonstrativoPagamentosMes(data, mes, coopId ?? undefined);
         return (
           <DataTable
             data={linhas}

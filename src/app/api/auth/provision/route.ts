@@ -10,7 +10,6 @@ import { isProvisionNewUserRole } from "@/lib/security/authPolicy";
 import {
   findAppUserByEmail,
   logSecurityEvent,
-  updateAppUserPasswordHash,
   upsertAppUserWithRoleRepair,
   verifyAppUserPassword,
 } from "@/lib/supabase/usersAuth";
@@ -42,84 +41,7 @@ export async function POST(request: Request) {
 
   if (existing) {
     const verified = await verifyAppUserPassword(supabase, email, password);
-    if (verified) {
-      const synced = await upsertAppUserWithRoleRepair(supabase, {
-        id: verified.id,
-        email: verified.email,
-        password,
-        name: name || verified.name,
-        role: verified.role,
-        cooperativaId: verified.cooperativa_id ?? undefined,
-        cooperadoId: verified.cooperado_id ?? undefined,
-        cooperativaCnpj: verified.cooperativa_cnpj ?? undefined,
-        funcao: verified.funcao ?? undefined,
-        responsavelPrincipal: verified.responsavel_principal === true,
-        modoAcesso: verified.modo_acesso ?? "total",
-        permissoesExtras: verified.permissoes_extras ?? undefined,
-        permissoesNegadas: verified.permissoes_negadas ?? undefined,
-        active: verified.active,
-      });
-      return tokenResponseForUser(synced ?? verified);
-    }
-    if (existing.id === id) {
-      await updateAppUserPasswordHash(supabase, id, password);
-      const synced = await upsertAppUserWithRoleRepair(supabase, {
-        id: existing.id,
-        email: existing.email,
-        password,
-        name: name || existing.name,
-        role: existing.role,
-        cooperativaId: existing.cooperativa_id ?? undefined,
-        cooperadoId: existing.cooperado_id ?? undefined,
-        cooperativaCnpj: existing.cooperativa_cnpj ?? undefined,
-        funcao: existing.funcao ?? undefined,
-        responsavelPrincipal: existing.responsavel_principal === true,
-        modoAcesso: existing.modo_acesso ?? "total",
-        permissoesExtras: existing.permissoes_extras ?? undefined,
-        permissoesNegadas: existing.permissoes_negadas ?? undefined,
-        active: existing.active,
-      });
-      if (synced) {
-        await logSecurityEvent(supabase, {
-          action: "auth.provision.resync",
-          userId: synced.id,
-          userEmail: synced.email,
-          cooperativaCnpj: synced.cooperativa_cnpj ?? undefined,
-          ip: clientIp(request),
-        });
-        return tokenResponseForUser(synced);
-      }
-    }
-    const existingCnpj = existing.cooperativa_cnpj ? normalizeCnpj(existing.cooperativa_cnpj) : "";
-    if (requestCnpj.length === 14 && existingCnpj.length === 14 && requestCnpj === existingCnpj) {
-      await updateAppUserPasswordHash(supabase, existing.id, password);
-      const synced = await upsertAppUserWithRoleRepair(supabase, {
-        id: existing.id,
-        email: existing.email,
-        password,
-        name: name || existing.name,
-        role: existing.role,
-        cooperativaId: existing.cooperativa_id ?? undefined,
-        cooperadoId: existing.cooperado_id ?? undefined,
-        cooperativaCnpj: existing.cooperativa_cnpj ?? undefined,
-        funcao: existing.funcao ?? undefined,
-        responsavelPrincipal: existing.responsavel_principal === true,
-        modoAcesso: existing.modo_acesso ?? "total",
-        permissoesExtras: existing.permissoes_extras ?? undefined,
-        permissoesNegadas: existing.permissoes_negadas ?? undefined,
-        active: existing.active,
-      });
-      if (synced) {
-        await logSecurityEvent(supabase, {
-          action: "auth.provision.resync_cnpj",
-          userId: synced.id,
-          userEmail: synced.email,
-          cooperativaCnpj: synced.cooperativa_cnpj ?? undefined,
-          ip: clientIp(request),
-        });
-        return tokenResponseForUser(synced);
-      }
-    }
+    if (verified) return tokenResponseForUser(verified);
     return NextResponse.json({ error: "Credenciais inválidas." }, { status: 401 });
   }
 
@@ -133,6 +55,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: staffDecision.error, code: staffDecision.code }, { status: 403 });
     }
     const user = await upsertAppUserWithRoleRepair(supabase, {
+      createOnly: true,
       id,
       email,
       password,
@@ -163,6 +86,7 @@ export async function POST(request: Request) {
   }
 
   const user = await upsertAppUserWithRoleRepair(supabase, {
+    createOnly: true,
     id,
     email,
     password,

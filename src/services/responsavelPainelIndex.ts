@@ -8,6 +8,7 @@ import {
   fichaPertenceCooperado,
   listCooperadosDaCooperativa,
   resolverCooperadoIdCanonico,
+  withCooperadoResolutionBatch,
 } from "@/services/cooperadoCloudService";
 import { getDataOperationalTruth, getDataRevision } from "@/services/dataStore";
 import { peekStaffGestaoLastGood } from "@/lib/staff/staffGestaoSnapshotGuard";
@@ -33,9 +34,10 @@ import { resolverNomeCooperadoGestao } from "@/lib/cooperado/cooperadoNomeOperac
 import { nomeCooperadoSnapshotUtilizavel, notaPertenceCooperativa } from "@/utils/fotoEntrega";
 import {
   isNotaStatusDowngrade,
+  isNotaRelancamentoIntencional,
+  isNotaSaiuDaFilaConferencia,
   notaElegivelParaFilaConferenciaResponsavel,
   notaLancadaNaFichaCorrida,
-  notaResolvidaForaDaFilaConferir,
   protectNotaAgainstStatusDowngrade,
   sanitizarNotaParaFilaConferencia,
 } from "@/utils/notaStatus";
@@ -48,9 +50,8 @@ import { formatMesesReferenciaRotulo, formatMesReferencia } from "@/utils/format
 type PainelCache = {
   revision: number;
   coopId: string;
+  source: AppData;
   filaNotas: NotaPedido[];
-  cooperadosPagar: Cooperado[];
-  cooperadosPagarCount: number;
 };
 
 let painelCache: PainelCache | null = null;
@@ -58,6 +59,7 @@ let painelCache: PainelCache | null = null;
 type GestaoLeituraCacheFootprint = {
   revision: number;
   coopId: string;
+  source: AppData;
   pix: number;
   fichas: number;
   notas: number;
@@ -90,6 +92,7 @@ function gestaoLeituraCacheFootprint(
   return {
     revision: getDataRevision(),
     coopId,
+    source: data,
     pix: lastro.pix,
     fichas: lastro.fichas,
     notas: lastro.notas,
@@ -105,6 +108,7 @@ function gestaoLeituraCacheHit(
     cache !== null &&
     cache.revision === fp.revision &&
     cache.coopId === fp.coopId &&
+    cache.source === fp.source &&
     cache.pix === fp.pix &&
     cache.fichas === fp.fichas &&
     cache.notas === fp.notas &&
@@ -115,6 +119,7 @@ function gestaoLeituraCacheHit(
 type RelatorioAbertoCache = {
   revision: number;
   coopId: string;
+  source: AppData;
   pix: number;
   fichas: number;
   notas: number;
@@ -245,22 +250,22 @@ function numeroFichaOuNotaValido(n: number | undefined): boolean {
 function gestaoLeituraPrecisaReconciliarFicha(data: AppData, coopId: string): boolean {
   if (!coopId) return false;
   const excluidas = idsNotasPedidoExcluidas(data, coopId);
+  const fichasPorNota = new Map<string, boolean>();
+  for (const ficha of data.fichaCorrida ?? []) {
+    if (fichasPorNota.get(ficha.notaPedidoId) === true) continue;
+    fichasPorNota.set(
+      ficha.notaPedidoId,
+      ficha.status === "pendente" &&
+        !numeroFichaOuNotaValido(ficha.valorLiquido) &&
+        !numeroFichaOuNotaValido(ficha.valorBruto),
+    );
+  }
   for (const n of data.notasPedido ?? []) {
     if (n.cooperativaId !== coopId) continue;
     if (n.status !== "conferida" && n.status !== "pago") continue;
     if (excluidas.has(n.id)) continue;
-    if (notaQuitadaPorPagamentoCooperativaRegistrado(data, n, n.cooperadoId)) continue;
-    const fichas = (data.fichaCorrida ?? []).filter((f) => f.notaPedidoId === n.id);
-    if (!fichas.length) return true;
-    for (const f of fichas) {
-      if (f.status !== "pendente") continue;
-      if (
-        !numeroFichaOuNotaValido(f.valorLiquido) &&
-        !numeroFichaOuNotaValido(f.valorBruto)
-      ) {
-        return true;
-      }
-    }
+    if (fichasPorNota.get(n.id) === false) continue;
+    if (!notaQuitadaPorPagamentoCooperativaRegistrado(data, n, n.cooperadoId)) return true;
   }
   return false;
 }
@@ -365,6 +370,10 @@ function preservarValoresNumericosDaFonte(fonte: AppData, projetado: AppData): A
 }
 
 export function appDataParaPagarCooperadosResponsavel(data: AppData, coopId?: string): AppData {
+  return withCooperadoResolutionBatch(() => appDataParaPagarCooperadosResponsavelLeitura(data, coopId));
+}
+
+function appDataParaPagarCooperadosResponsavelLeitura(data: AppData, coopId?: string): AppData {
   garantirCacheDoBuildAtual();
   const key = coopId ?? "";
   const fp = gestaoLeituraCacheFootprint(data, key);
@@ -693,7 +702,7 @@ function linhaEmAbertoSoFichaSemPix(
   };
 }
 
-/** Mês com PIX confirmado sai do Em aberto, salvo entrega com data depois do pagamento. */
+/** Preserva o filtro histórico de PIX, exceto para o consolidado conciliado. */
 function mesPagoDeveSairDoEmAberto(
   data: AppData,
   cooperadoId: string,
@@ -707,9 +716,12 @@ function mesPagoDeveSairDoEmAberto(
     0
   );
   const leftover = listarFichasEmAbertoPagamento(data, cooperadoId, mes, coopId);
-  if (!leftover.length) return true;
   return leftover.every((f) => {
     const nota = data.notasPedido.find((n) => n.id === f.notaPedidoId);
+    // O lote único já excluiu os pagamentos anteriores da folha. A data de
+    // entrega foi preservada por item e não prova a quitação do consolidado.
+    // PIX que inclua este registro é excluído pela função acima normalmente.
+    if (mes === "2026-10" && nota?.id.startsWith("hb_reconc_out2026_98d4ceb9e37c_v1_") && nota.status === "conferida") return false;
     if (!nota?.dataEntrega) return true;
     const raw =
       nota.dataEntrega.length === 10 ? `${nota.dataEntrega}T00:00:00.000Z` : nota.dataEntrega;
@@ -763,9 +775,9 @@ export function fundirLinhasEmAbertoEstavel(
   data: AppData,
   coopId: string
 ): LinhaPagarCooperadoEmAberto[] {
-  const motorLimpo = motor
+  const motorLimpo = removerLinhasDuplicadasDaMesmaFicha(motor
     .map((l) => linhaEmAbertoSemValoresPagos(l, data, coopId))
-    .filter((l): l is LinhaPagarCooperadoEmAberto => l !== null);
+    .filter((l): l is LinhaPagarCooperadoEmAberto => l !== null), data, coopId);
 
   if (anterior.length === 0) return motorLimpo;
 
@@ -777,6 +789,23 @@ export function fundirLinhasEmAbertoEstavel(
     if (vivo) byId.set(old.cooperadoId, vivo);
   }
   return [...byId.values()].sort((a, b) => a.cooperado.localeCompare(b.cooperado, "pt-BR"));
+}
+
+/** Dois cadastros que resolvem exatamente as mesmas fichas não são duas dívidas. */
+export function removerLinhasDuplicadasDaMesmaFicha(
+  linhas: LinhaPagarCooperadoEmAberto[], data: AppData, coopId: string
+): LinhaPagarCooperadoEmAberto[] {
+  const seen = new Set<string>();
+  return linhas.filter((linha) => {
+    const fichas = [...new Set(linha.meses.flatMap((mes) =>
+      listarFichasEmAbertoPagamento(data, linha.cooperadoId, mes, coopId).map((f) => f.id)
+    ))].sort();
+    if (fichas.length === 0) return true;
+    const key = JSON.stringify([fichas, Math.round(linha.total * 100)]);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
 /** Lista da fila a partir de um snapshot — sem cache da revisão ao vivo. */
@@ -813,13 +842,13 @@ function enriquecerNotaFilaComNomeGestao(data: AppData, nota: NotaPedido, coopId
 
 function coletarFilaNotasConferir(data: AppData, coopId: string): NotaPedido[] {
   const excluidas = idsNotasPedidoExcluidas(data, coopId);
+  const notasNaFicha = new Set((data.fichaCorrida ?? []).map((f) => f.notaPedidoId));
   const filaNotas: NotaPedido[] = [];
   for (const n of data.notasPedido ?? []) {
-    if (notaLancadaNaFichaCorrida(data.fichaCorrida, n.id)) continue;
+    if ((n.id && notasNaFicha.has(n.id)) || excluidas.has(n.id)) continue;
     const candidata = enriquecerNotaFilaComNomeGestao(data, n, coopId);
     if (!notaElegivelParaFilaConferenciaResponsavel(candidata)) continue;
     if (!notaPertenceCooperativa(data, n, coopId)) continue;
-    if (excluidas.has(n.id)) continue;
     filaNotas.push(candidata);
   }
   filaNotas.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
@@ -827,51 +856,53 @@ function coletarFilaNotasConferir(data: AppData, coopId: string): NotaPedido[] {
 }
 
 function buildPainelCache(data: AppData, live: AppData, coopId: string): PainelCache {
-  const evidencia = {
-    notasPedido: [...(live.notasPedido ?? []), ...(data.notasPedido ?? [])],
-    fichaCorrida: [...(live.fichaCorrida ?? []), ...(data.fichaCorrida ?? [])],
-  };
+  const notasNaFicha = new Set<string>();
+  const encerradas = new Map<string, NotaPedido[]>();
+  for (const snapshot of [live, data]) {
+    for (const f of snapshot.fichaCorrida ?? []) {
+      if (f.notaPedidoId) notasNaFicha.add(f.notaPedidoId);
+    }
+    for (const n of snapshot.notasPedido ?? []) {
+      if (!isNotaSaiuDaFilaConferencia(n.status)) continue;
+      const anteriores = encerradas.get(n.id);
+      if (anteriores) anteriores.push(n);
+      else encerradas.set(n.id, [n]);
+    }
+    for (const pagamento of snapshot.pagamentosCooperado ?? []) {
+      if (pagamento.cooperativaId !== coopId || pagamento.status !== "confirmado") continue;
+      for (const id of pagamento.notaPedidoIds ?? []) notasNaFicha.add(id);
+    }
+  }
+  const notaResolvida = (nota: NotaPedido) =>
+    Boolean(nota.id) &&
+    (notasNaFicha.has(nota.id) || encerradas.get(nota.id)?.some(
+      (finalizada) => finalizada.status === "pago" || !isNotaRelancamentoIntencional(finalizada, nota)
+    ));
   const byId = new Map<string, NotaPedido>();
   for (const n of coletarFilaNotasConferir(data, coopId)) {
-    if (notaResolvidaForaDaFilaConferir(evidencia, n.id)) continue;
+    if (notaResolvida(n)) continue;
     byId.set(n.id, n);
   }
   for (const n of coletarFilaNotasConferir(live, coopId)) {
     if (byId.has(n.id)) continue;
-    if (notaResolvidaForaDaFilaConferir(evidencia, n.id)) continue;
+    if (notaResolvida(n)) continue;
     byId.set(n.id, n);
   }
   const filaNotas = [...byId.values()].sort(
     (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
   );
 
-  const dataPagar = appDataParaLeituraFichaEmAbertoResponsavel(live, coopId);
-  const candidatos = candidatosCooperadoPagamento(dataPagar, coopId);
-  const cooperadosPagar: Cooperado[] = [];
-  if (candidatos.size > 0) {
-    for (const c of listCooperadosDaCooperativa(dataPagar, coopId)) {
-      if (!candidatos.has(c.id)) continue;
-      if (
-        cooperadoPendentePagamentoResponsavel(dataPagar, c.id, undefined, coopId) ||
-        cooperadoTemNotaConferidaSemPix(dataPagar, c.id, coopId)
-      ) {
-        cooperadosPagar.push(c);
-      }
-    }
-  }
-
   return {
     revision: getDataRevision(),
     coopId,
+    source: live,
     filaNotas,
-    cooperadosPagar,
-    cooperadosPagarCount: cooperadosPagar.length,
   };
 }
 
 function getPainelCache(data: AppData, coopId: string): PainelCache {
   const revision = getDataRevision();
-  if (painelCache && painelCache.revision === revision && painelCache.coopId === coopId) {
+  if (painelCache && painelCache.revision === revision && painelCache.coopId === coopId && painelCache.source === data) {
     return painelCache;
   }
   painelCache = buildPainelCache(appDataParaConferirLeitura(data, coopId), data, coopId);
@@ -1100,6 +1131,7 @@ export function getRelatorioLancamentosEmAbertoResponsavel(
     relatorioAbertoCache &&
     relatorioAbertoCache.revision === revision &&
     relatorioAbertoCache.coopId === coopId &&
+    relatorioAbertoCache.source === dataAberto &&
     relatorioAbertoCache.pix === lastro.pix &&
     relatorioAbertoCache.fichas === lastro.fichas &&
     relatorioAbertoCache.notas === lastro.notas
@@ -1124,6 +1156,7 @@ export function getRelatorioLancamentosEmAbertoResponsavel(
   relatorioAbertoCache = {
     revision,
     coopId,
+    source: dataAberto,
     pix: lastro.pix,
     fichas: lastro.fichas,
     notas: lastro.notas,

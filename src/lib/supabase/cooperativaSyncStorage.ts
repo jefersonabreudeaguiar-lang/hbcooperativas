@@ -1,7 +1,11 @@
+import { preservarCotasIngresso } from "@/services/cotaIngressoMerge";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { PagamentoDowngradeBloqueado } from "@/services/pagamentoRegistroMerge";
 import { aplicarPreservacaoPagamentosConfirmadosNoOperacionalComAudit } from "@/services/pagamentoIntegridadeService";
-import { aplicarPreservacaoFichasReferenciadasPorPagamentosNoOperacional } from "@/services/fichaCorridaPagamentoGuard";
+import {
+  aplicarPreservacaoFichasReferenciadasPorPagamentosNoOperacional,
+  idsDuplicadosInconsistentesFichaCorrida,
+} from "@/services/fichaCorridaPagamentoGuard";
 import { aplicarPreservacaoLivroCaixaPagamentosConfirmadosNoOperacional } from "@/services/livroCaixaPagamentoGuard";
 import type {
   Instituicao,
@@ -31,6 +35,8 @@ import type {
 } from "@/types";
 
 const BUCKET = "hb-cooperativa-sync";
+
+export class CooperativaSyncStorageUnavailable extends Error {}
 
 export interface ContratosSyncPayload {
   updatedAt: string;
@@ -82,15 +88,18 @@ export const COOPERATIVA_SYNC_FILE_SIZE_LIMIT = 50 * 1024 * 1024;
 
 async function ensureBucket(supabase: SupabaseClient): Promise<void> {
   const limit = COOPERATIVA_SYNC_FILE_SIZE_LIMIT;
-  const { data: buckets } = await supabase.storage.listBuckets();
+  const { data: buckets, error: listError } = await supabase.storage.listBuckets();
+  if (listError || !buckets) throw new CooperativaSyncStorageUnavailable("Não foi possível conferir o armazenamento da nuvem. Tente novamente.");
   const existing = buckets?.find((b) => b.name === BUCKET);
   if (!existing) {
-    await supabase.storage.createBucket(BUCKET, { public: false, fileSizeLimit: limit });
+    const { error } = await supabase.storage.createBucket(BUCKET, { public: false, fileSizeLimit: limit });
+    if (error) throw new CooperativaSyncStorageUnavailable("Não foi possível preparar o armazenamento da nuvem. Tente novamente.");
     return;
   }
   const currentLimit = existing.file_size_limit ?? 0;
   if (currentLimit < limit) {
-    await supabase.storage.updateBucket(BUCKET, { public: false, fileSizeLimit: limit });
+    const { error } = await supabase.storage.updateBucket(BUCKET, { public: false, fileSizeLimit: limit });
+    if (error) throw new CooperativaSyncStorageUnavailable("Não foi possível conferir a capacidade do armazenamento da nuvem. Tente novamente.");
   }
 }
 
@@ -102,7 +111,8 @@ async function uploadJson(
   supabase: SupabaseClient,
   cnpj: string,
   file: string,
-  payload: unknown
+  payload: unknown,
+  upsert = true
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   await ensureBucket(supabase);
   const body = JSON.stringify(payload);
@@ -115,7 +125,8 @@ async function uploadJson(
   }
   const { error } = await supabase.storage.from(BUCKET).upload(path(cnpj, file), body, {
     contentType: "application/json",
-    upsert: true,
+    cacheControl: "0",
+    upsert,
   });
   if (error) {
     console.error(`[cooperativa-sync/upload/${file}]`, error.message);
@@ -124,14 +135,40 @@ async function uploadJson(
   return { ok: true };
 }
 
+export function fetchFechamentoMensalSync(
+  supabase: SupabaseClient, cnpj: string, mes: string, kind: "revisao" | "aprovacao"
+) {
+  return fetchJson<import("@/types").FechamentoMensal>(supabase, cnpj, `fechamento/${mes}/${kind}.json`);
+}
+
+export function uploadFechamentoMensalSync(
+  supabase: SupabaseClient, cnpj: string, fechamento: import("@/types").FechamentoMensal
+) {
+  const revisao = fechamento.status === "revisado";
+  const kind = revisao ? "revisao" : "aprovacao";
+  return uploadJson(supabase, cnpj, `fechamento/${fechamento.mesReferencia}/${kind}.json`, fechamento, revisao);
+}
+
 async function fetchJson<T>(supabase: SupabaseClient, cnpj: string, file: string): Promise<T | null> {
   await ensureBucket(supabase);
-  const { data: blob, error } = await supabase.storage.from(BUCKET).download(path(cnpj, file));
-  if (error || !blob) return null;
+  const { data: blob, error } = await supabase.storage.from(BUCKET).download(
+    path(cnpj, file),
+    { cacheNonce: crypto.randomUUID() },
+    { cache: "no-store" }
+  );
+  // Ausência é diferente de indisponibilidade: nunca iniciar um snapshot vazio
+  // quando a leitura falhou por rede, permissão ou resposta inválida.
+  if (error) {
+    if (String(error.statusCode) === "404") return null;
+    throw new CooperativaSyncStorageUnavailable("Não foi possível ler os dados da nuvem. Tente novamente.");
+  }
+  if (!blob) throw new CooperativaSyncStorageUnavailable("A nuvem retornou uma leitura incompleta. Tente novamente.");
   try {
-    return JSON.parse(await blob.text()) as T;
+    const parsed: unknown = JSON.parse(await blob.text());
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Invalid snapshot");
+    return parsed as T;
   } catch {
-    return null;
+    throw new CooperativaSyncStorageUnavailable("Não foi possível validar os dados salvos na nuvem. Tente novamente.");
   }
 }
 
@@ -155,6 +192,8 @@ export type UploadOperacionalSyncOptions = {
   existingOperacional?: OperacionalSyncPayload | null;
   /** Uso interno / break-glass futuro — não usar no fluxo normal. */
   skipPagamentoConfirmadoProtection?: boolean;
+  /** Somente reset administrativo explícito da cota. */
+  skipCotaProtection?: boolean;
 };
 
 export type UploadOperacionalSyncResult =
@@ -167,6 +206,9 @@ export async function uploadOperacionalSync(
   payload: OperacionalSyncPayload,
   options?: UploadOperacionalSyncOptions
 ): Promise<UploadOperacionalSyncResult> {
+  if (idsDuplicadosInconsistentesFichaCorrida(payload.fichaCorrida).length) {
+    return { ok: false, error: "Sincronização interrompida porque o mesmo ID identifica lançamentos diferentes." };
+  }
   let toUpload = payload;
   let blockedDowngrades: PagamentoDowngradeBloqueado[] = [];
 
@@ -198,6 +240,9 @@ export async function uploadOperacionalSync(
     ).payload;
   }
 
+  if (existing && !options?.skipCotaProtection) {
+    toUpload = { ...toUpload, arquivosMensais: preservarCotasIngresso(existing.arquivosMensais ?? [], toUpload.arquivosMensais ?? []) };
+  }
   const uploaded = await uploadJson(supabase, cnpj, "operacional.json", toUpload);
   if (!uploaded.ok) return uploaded;
   return { ok: true, blockedDowngrades };

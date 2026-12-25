@@ -18,6 +18,7 @@ import { Button } from "@/components/ui/Button";
 import { Input, Select, FormField, Textarea } from "@/components/ui/Form";
 import { NotaStatusBadge } from "@/components/ui/NotaStatusBadge";
 import { NotaStatusTimeline } from "@/components/notas/NotaStatusTimeline";
+import { CameraEntrega } from "@/components/notas/CameraEntrega";
 import { AlertBanner } from "@/components/ui/AlertBanner";
 import { PromptDialog, ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { Card } from "@/components/ui/Card";
@@ -141,7 +142,6 @@ import {
   rebuildFichasNota,
   finalizarFichasConferenciaMultiFoto,
   fichasValoresAlinhadosComNota,
-  sincronizarTotaisNotaComFichas,
   excluirEntregaNota,
   isNotaPedidoExcluida,
   podeExcluirEntregaNota,
@@ -163,6 +163,7 @@ import {
   queueNotaDelete,
   unqueueNotaDelete,
   flushPendingNotaDeletes,
+  fetchNotasPedidoFromCloud,
   getPendingNotaDeleteIds,
   ensureNotaComFoto,
   resolveCooperativaCnpj,
@@ -200,10 +201,11 @@ import {
 } from "@/services/conferenciaDecisaoNuvemSync";
 import { getProdutosContrato } from "@/services/catalogoContratosService";
 import { countCooperadosLancamentosEmAbertoResponsavel } from "@/services/responsavelPainelIndex";
-import { filtrarResumosEntregasPendentes } from "@/services/cooperadoEntregasService";
+import { filtrarResumosEntregasPendentes, notaPendenteCooperado } from "@/services/cooperadoEntregasService";
 import {
   listarResumosFichaCompletaCooperado,
   mesclarResumosFichaCompletaFontes,
+  mesclarResumosEntregasComHistorico,
   mesclarResumosFichaComMesesAnteriores,
 } from "@/lib/cooperado/cooperadoFotosFichaContrato";
 import { lerCooperadoPwaFichaResumoSnapshot } from "@/lib/cooperado/cooperadoPwaFichaResumoSnapshot";
@@ -429,6 +431,7 @@ export default function NotasPedidoCooperadoMain() {
   const [statusFilter, setStatusFilter] = useState("");
   const filtroResponsavelIniciado = useRef(false);
   const [anexarModal, setAnexarModal] = useState(false);
+  const [cameraAnexar, setCameraAnexar] = useState(false);
   const [pwaPreparandoEnvio, setPwaPreparandoEnvio] = useState(false);
   const [pwaEntregasResumosSnap, setPwaEntregasResumosSnap] =
     useState<CooperadoPwaEntregasResumosSnapshot | null>(() => {
@@ -1438,6 +1441,7 @@ export default function NotasPedidoCooperadoMain() {
 
   const fecharAnexarModal = (force = false) => {
     if (!force && (enviando || processandoFoto)) return;
+    setCameraAnexar(false);
 
     if (force) {
       setAnexarModal(false);
@@ -1658,7 +1662,7 @@ export default function NotasPedidoCooperadoMain() {
   const abrirCameraAnexar = useCallback(() => {
     if (processandoFoto || enviando) return;
     if (fotosSessaoAtingiuLimite(fotosSessaoCount)) return;
-    fotoInputRef.current?.click();
+    setCameraAnexar(true);
   }, [enviando, fotosSessaoCount, processandoFoto]);
 
   const scheduleAbrirCameraAnexar = useCallback(() => {
@@ -1844,23 +1848,68 @@ export default function NotasPedidoCooperadoMain() {
   const deferredStatusFilter = useDeferredValue(statusFilter);
 
   const painelCooperadoEntregasAtivo = tabActive && isCooperado;
+  const escopoPendencias = `${user?.id ?? ""}:${coopId ?? ""}:${cooperadoId ?? ""}`;
+  const [pendenciasConferidas, setPendenciasConferidas] = useState<{
+    escopo: string; ausentes: Set<string>; notas: Map<string, NotaPedido>;
+  } | null>(null);
+  const conferido = pendenciasConferidas?.escopo === escopoPendencias ? pendenciasConferidas : null;
+
+  useEffect(() => {
+    if (!painelCooperadoEntregasAtivo || abaCooperado !== "entregas" || !coopId || !user?.id || !cooperadoId) return;
+    let ativo = true;
+    let consultando = false;
+    const atualizar = async () => {
+      if (!ativo || consultando || document.hidden || !navigator.onLine || !isAppDataWarm()) return;
+      consultando = true;
+      try {
+        const d = getData();
+        const cnpj = getCooperativaCnpj(d, coopId);
+        if (!cnpj) return;
+        const resultado = await fetchNotasPedidoFromCloud(cnpj, { forceFull: true, repairFila: false, confirmarCompleta: true });
+        if (ativo && resultado.ok) {
+          const notas = new Map(resultado.notas.filter(nota => notaPertenceCooperado(d, nota, cooperadoId, coopId))
+            .map(nota => [nota.id, nota]));
+          const ausentes = new Set(d.notasPedido.filter(nota => notaPendenteCooperado(nota.status) &&
+            notaPertenceCooperado(d, nota, cooperadoId, coopId) && !notas.has(nota.id)).map(nota => nota.id));
+          setPendenciasConferidas({ escopo: escopoPendencias, notas, ausentes });
+        }
+      } catch {
+        // Preserva a última conferência quando a nuvem estiver indisponível.
+      } finally {
+        consultando = false;
+      }
+    };
+    const inicial = window.setTimeout(() => void atualizar(), 1500);
+    const intervalo = window.setInterval(() => void atualizar(), 90_000);
+    document.addEventListener("visibilitychange", atualizar);
+    window.addEventListener("online", atualizar);
+    return () => {
+      ativo = false;
+      window.clearTimeout(inicial);
+      window.clearInterval(intervalo);
+      document.removeEventListener("visibilitychange", atualizar);
+      window.removeEventListener("online", atualizar);
+    };
+  }, [painelCooperadoEntregasAtivo, abaCooperado, coopId, user?.id, cooperadoId, escopoPendencias]);
 
   const resumosMensaisLive =
     useAppDataSelectorWhenActive(
       painelCooperadoEntregasAtivo,
       (d) => {
         if (!cooperadoId || !coopId) return [];
-        const base = bicCentralListarResumosMensaisEntregas(d, cooperadoId, coopId);
-        if (deferredStatusFilter === "pendentes") return filtrarResumosEntregasPendentes(base);
-        if (!deferredStatusFilter) return base;
-        return base
-          .map((r) => ({
-            ...r,
-            notas: r.notas.filter((n) => n.status === deferredStatusFilter),
-          }))
-          .filter((r) => r.notas.length > 0);
+        if (!conferido) return bicCentralListarResumosMensaisEntregas(d, cooperadoId, coopId);
+        const idsLocais = new Set(d.notasPedido.map(nota => nota.id));
+        const notasPedido = d.notasPedido.flatMap(nota => {
+          if (!notaPendenteCooperado(nota.status)) return [nota];
+          if (conferido.ausentes.has(nota.id)) return [];
+          const remota = conferido.notas.get(nota.id);
+          if (!remota || Date.parse(nota.updatedAt ?? nota.createdAt) > Date.parse(remota.updatedAt ?? remota.createdAt)) return [nota];
+          return [remota.status === nota.status ? nota : { ...nota, status: remota.status }];
+        });
+        for (const nota of conferido.notas.values()) if (!idsLocais.has(nota.id)) notasPedido.push(nota);
+        return bicCentralListarResumosMensaisEntregas({ ...d, notasPedido }, cooperadoId, coopId);
       },
-      [cooperadoId, coopId, deferredStatusFilter, hbDescontosRevision]
+      [cooperadoId, coopId, conferido, hbDescontosRevision]
     ) ?? [];
 
   const resumosFichaLive =
@@ -1874,18 +1923,10 @@ export default function NotasPedidoCooperadoMain() {
     ) ?? [];
 
   const resumosMensaisCooperado = useMemo(() => {
-    if ((!entregasPwaLeve && !messenger) || abaCooperado !== "entregas") {
-      if (resumosMensaisLive.length > 0) return resumosMensaisLive;
-    }
-    const lastro =
-      cooperadoId && coopId && isAppDataWarm()
-        ? bicCentralListarResumosMensaisEntregas(getData(), cooperadoId, coopId)
-        : [];
     const finSnap =
       cooperadoId && coopId ? lerCooperadoPwaFichaResumoSnapshot(cooperadoId, coopId) : null;
-    let base = mesclarResumosFichaCompletaFontes(
+    let base = mesclarResumosEntregasComHistorico(
       resumosMensaisLive,
-      lastro,
       pwaEntregasResumosSnap?.entregasBase,
       pwaEntregasResumosSnap?.fichaExtrato,
       finSnap?.fichaAberto
@@ -2667,7 +2708,10 @@ export default function NotasPedidoCooperadoMain() {
       setFotoPipelineStep("compressing");
       const [cnpj, processed, fileFingerprint] = await Promise.all([
         cnpjPromise,
-        pipeline.processDeliveryImage(file, abort.signal, { fastEntrega: true }),
+        pipeline.processDeliveryImage(file, abort.signal, { fastEntrega: true }).then((image) => {
+          revokePreviewUrl(image.previewUrl);
+          return image;
+        }),
         skipDupCheck ? Promise.resolve("") : fingerprintFotoFile(file),
       ]);
       if (!cnpj) {
@@ -2759,7 +2803,6 @@ export default function NotasPedidoCooperadoMain() {
       setFotosConfirmadasNaSessao(totalCount);
       setFormErrors((err) => ({ ...err, foto: undefined }));
       setFotoPipelineStep("success");
-      revokePreviewUrl(processed.previewUrl);
       revokeFotoPreview();
       lastFotoFileRef.current = null;
       if (fotoInputRef.current) fotoInputRef.current.value = "";
@@ -3681,7 +3724,8 @@ export default function NotasPedidoCooperadoMain() {
 
     const itensConsolidados = multiFoto
       ? consolidarItensLancamentoPorFoto(
-          lancamentosOrdenadosPorFoto(lancamentosFotoConferenciaRef.current, qtdFotosAprovadas)
+          lancamentosOrdenadosPorFoto(lancamentosFotoConferenciaRef.current, qtdFotosAprovadas),
+          conferenciaDescontoPct
         )
       : itensConferenciaAtivos.map((i) => ({ ...i, valorBruto: 0 }));
     const calcConsolidado = calcularItensNota(itensConsolidados, conferenciaDescontoPct);
@@ -3700,6 +3744,7 @@ export default function NotasPedidoCooperadoMain() {
         ? valorAprovado / divisaoPreview.participantes.length
         : valorAprovado;
 
+    try {
     updateData((d) => {
       const now = new Date().toISOString();
       if (coopId && conferenciaInstId) setInstituicaoPadraoId(coopId, conferenciaInstId);
@@ -3763,14 +3808,7 @@ export default function NotasPedidoCooperadoMain() {
       if (divisao) {
         notaAtualizada = { ...notaAtualizada, divisaoEntrega: divisao };
       }
-      const fichasExistentes = d.fichaCorrida.filter((f) => f.notaPedidoId === selectedNota.id);
-      if (fichasExistentes.length > 0) {
-        notaAtualizada = sincronizarTotaisNotaComFichas(notaAtualizada!, d.fichaCorrida, {
-          forcarDescontoLiquido: true,
-          sincronizarBruto: fichasExistentes.length > 1,
-          preservarTotaisDoLancamentoAtual: true,
-        });
-      }
+      // Fichas parciais não substituem os itens acabados de conferir.
       const notasPedido = d.notasPedido.map((n) => (n.id === selectedNota.id ? notaAtualizada! : n));
 
       if (multiFoto) {
@@ -3837,6 +3875,10 @@ export default function NotasPedidoCooperadoMain() {
         changes: "Entrega conferida",
       });
     });
+    } catch (error) {
+      setConferirErrors({ itens: error instanceof Error ? error.message : "Não foi possível validar as somas da entrega." });
+      return;
+    }
 
     removerNotaDaFilaSticky(notaId);
 
@@ -4929,7 +4971,6 @@ export default function NotasPedidoCooperadoMain() {
         ref={fotoInputRef}
         type="file"
         accept="image/*"
-        capture="environment"
         className="hidden"
         onChange={(e) => void handleFoto(e)}
         disabled={processandoFoto || enviando || limiteFotosSessaoAtingido}
@@ -4942,7 +4983,7 @@ export default function NotasPedidoCooperadoMain() {
         title={anexarSucesso ? "Entrega enviada!" : reenviarNotaId ? "Enviar de novo" : "Enviar fotos da entrega"}
         size="md"
         footer={
-          anexarSucesso ? (
+          cameraAnexar ? undefined : anexarSucesso ? (
             <div className="flex flex-col-reverse sm:flex-row justify-end gap-2">
               <Button type="button" variant="secondary" onClick={enviarOutraFoto}>
                 Enviar outra entrega
@@ -4999,7 +5040,19 @@ export default function NotasPedidoCooperadoMain() {
         }
       >
         <div className="space-y-4">
-          {anexarSucesso ? (
+          {cameraAnexar ? (
+            <CameraEntrega
+              onFoto={(file) => {
+                setCameraAnexar(false);
+                void processarFotoArquivo(file);
+              }}
+              onGaleria={() => {
+                setCameraAnexar(false);
+                fotoInputRef.current?.click();
+              }}
+              onFechar={() => setCameraAnexar(false)}
+            />
+          ) : anexarSucesso ? (
             <AlertBanner variant="success" title="Entrega registrada">
               {successMsg || "Sua foto foi enviada para a cooperativa. Ela aparece na lista como Em análise."}
             </AlertBanner>
@@ -5788,13 +5841,14 @@ export default function NotasPedidoCooperadoMain() {
               </FormField>
 
               <NotasPedidoConferirItensTable
+                key={`${selectedNota.id}:${conferenciaFotoIdx}:${conferenciaInstId}`}
                 selectedNota={selectedNota}
                 conferenciaInstNome={conferenciaInstNome}
                 conferenciaFotoSomenteLeitura={conferenciaFotoSomenteLeitura}
                 conferenciaFotoIdx={conferenciaFotoIdx}
                 conferenciaDescontoPct={conferenciaDescontoPct}
                 conferenciaItens={conferenciaItens}
-                conferenciaDraftKey={`${selectedNota.id}:${conferenciaFotoIdx}`}
+                conferenciaDraftKey={`${selectedNota.id}:${conferenciaFotoIdx}:${conferenciaInstId}`}
                 conferirErrorsItens={conferirErrors.itens}
                 onDraftLiveChange={handleConferenciaDraftLive}
                 onDraftCommit={handleConferenciaDraftCommit}

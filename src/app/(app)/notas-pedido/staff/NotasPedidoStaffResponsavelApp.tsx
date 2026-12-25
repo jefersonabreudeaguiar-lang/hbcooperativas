@@ -18,10 +18,6 @@ import {
   reconciliarNotasConferenciaDecididasLocalmente,
 } from "@/lib/conferencia/conferenciaFilaDecisaoLocal";
 import { yieldConferenciaUiFrame } from "@/lib/conferencia/conferenciaUiYield";
-import {
-  delayMs,
-  slideMsConferenciaLancamentoSequencia,
-} from "@/lib/conferencia/conferenciaSequenciaLancamentoFotos";
 import { listarPendentesConferenciaResponsavel } from "@/lib/conferencia/responsavelConferenciaFilaNav";
 import { resolveStaffNotasPedidoNotifyDomains } from "@/lib/performance/staffNotasPedidoNotifyDomains";
 import { scheduleStaffResponsavelNotasPollLoop } from "@/lib/performance/staffResponsavelNotasPullBoot";
@@ -122,6 +118,7 @@ import {
   responsavelBloquearNavegacaoConferencia,
   responsavelPreservarAbaDuranteSync,
 } from "@/lib/conferencia/responsavelConferenciaNavigateGuard";
+import { conferenciaCheckpointKey, salvarConferenciaCheckpoint, lerConferenciaCheckpoint, removerConferenciaCheckpoint } from "@/lib/conferencia/conferenciaCheckpoint";
 import {
   clearConferenciaDraftMemoria,
   getConferenciaDraftMemoria,
@@ -158,7 +155,6 @@ import {
   rebuildFichasNota,
   finalizarFichasConferenciaMultiFoto,
   fichasValoresAlinhadosComNota,
-  sincronizarTotaisNotaComFichas,
   excluirEntregaNota,
   isNotaPedidoExcluida,
   podeExcluirEntregaNota,
@@ -236,6 +232,7 @@ import {
   staffMesPrincipalQuantoVouReceber,
 } from "@/lib/bic/bicStaffLeituraCooperado";
 import dynamic from "next/dynamic";
+import { ResponsavelFilaCooperadosList } from "@/components/notas/ResponsavelFilaCooperadosList";
 import { useContaCoopDescontosRevision } from "@/hooks/useContaCoopDescontosRevision";
 
 /** Push operacional do responsável — não republica todos os cooperados (evita travamento na fila). */
@@ -266,13 +263,7 @@ const NotasPedidoHistoricoResponsavel = dynamic(
   { loading: () => <div className="py-8 text-center text-sm text-gray-500">Carregando histórico…</div> }
 );
 
-const ResponsavelFilaCooperadosList = dynamic(
-  () =>
-    import("@/components/notas/ResponsavelFilaCooperadosList").then((m) => ({
-      default: m.ResponsavelFilaCooperadosList,
-    })),
-  { loading: () => <div className="py-6 text-center text-sm text-gray-500">Carregando fila…</div> }
-);
+const ResponsavelAdicionarImagens = dynamic(() => import("@/components/notas/ResponsavelAdicionarImagens"), { loading: () => <p role="status">Abrindo envio de imagens…</p> });
 
 const NotasPedidoConferirItensTable = dynamic(
   () =>
@@ -313,6 +304,7 @@ import {
   liberarEspacoArmazenamento,
   agruparPendentesPorCooperado,
   getChaveGrupoConferencia,
+  getNomeGrupoConferencia,
   notaPertenceGrupoConferencia,
   contarFotosEnviadasNota,
   contarFotosEnviadasNotas,
@@ -429,6 +421,7 @@ function aplicarLancamentoFotoConferenciaEmDados(
     conferenciaEscolaAvulsa: string;
     conferenciaDescontoPct: number;
     resolverDivisaoConferencia: ResolverDivisaoConferenciaFn;
+    finalizando?: boolean;
   }
 ): AppData {
   const {
@@ -517,6 +510,9 @@ function aplicarLancamentoFotoConferenciaEmDados(
     fotoIndex: fotoIdx,
     totalFotos,
   });
+  // Finalization below creates the monthly file and final audit once for the
+  // whole delivery; repeating both for every photo grows with the full history.
+  if (opts.finalizando) return { ...d, fichaCorrida: [...d.fichaCorrida, ficha] };
   const arquivosMensais = upsertArquivoMensal(d, base.cooperadoId, base.cooperativaId, base.mesReferencia, {
     notaPedidoIds: [nota.id],
   });
@@ -561,6 +557,8 @@ export default function NotasPedidoStaffMain() {
 
   const [statusFilter, setStatusFilter] = useState(isCooperado ? "pendentes" : "");
   const filtroResponsavelIniciado = useRef(false);
+  const [adicionarImagens, setAdicionarImagens] = useState(false);
+  const [imagensVisitado, setImagensVisitado] = useState(false);
   const [anexarModal, setAnexarModal] = useState(false);
   const [conferirModal, setConferirModal] = useState(false);
 
@@ -647,6 +645,7 @@ export default function NotasPedidoStaffMain() {
   const [, startVistaTransition] = useTransition();
   const trocarVistaResponsavel = useCallback(
     (v: "fila" | "cooperado" | "historico" | "correcoes" | "aberto") => {
+      setAdicionarImagens(false);
       startVistaTransition(() => setVistaResponsavel(v));
     },
     []
@@ -718,12 +717,6 @@ export default function NotasPedidoStaffMain() {
   const [conferenciaLancandoUi, setConferenciaLancandoUi] = useState(false);
   const [conferenciaFotoErro, setConferenciaFotoErro] = useState("");
   const [conferenciaFotoIdx, setConferenciaFotoIdx] = useState(0);
-  const [lancamentoSequencia, setLancamentoSequencia] = useState<{
-    url: string;
-    displayIdx: number;
-    total: number;
-  } | null>(null);
-  const lancamentoSequenciaTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const conferenciaFotoCacheRef = useRef<Map<string, string>>(new Map());
   const conferenciaFotoLoadGenRef = useRef(0);
   const conferenciaCnpjRef = useRef<string | undefined>(undefined);
@@ -895,20 +888,15 @@ export default function NotasPedidoStaffMain() {
         }
 
         const conferenciaPrefetch = await loadConferenciaFotoPrefetchModule();
-        const [idbFoto, url] = await Promise.all([
+        const url = await conferenciaPrefetch.primeiraFotoConferenciaDisponivel(
           readNotaFotoAtIndex(notaEnriquecida, index),
           conferenciaPrefetch.fetchConferenciaFotoPartCached(cnpj, notaEnriquecida.id, index, totalFotosNota, {
             preview: true,
           }),
-        ]);
+          (local) => !isFotoInlineMiniaturaFallback(notaEnriquecida, index, local)
+        );
         if (!stillActive()) return null;
 
-        if (idbFoto && !isFotoInlineMiniaturaFallback(notaEnriquecida, index, idbFoto)) {
-          conferenciaFotoCacheRef.current.set(cacheKey, idbFoto);
-          setConferenciaFotoAtualUrl(idbFoto);
-          conferenciaPrefetch.prefetchAdjacentConferenciaFotos(cnpj, notaEnriquecida.id, index, totalFotosNota);
-          return idbFoto;
-        }
         if (url) {
           conferenciaFotoCacheRef.current.set(cacheKey, url);
           setConferenciaFotoAtualUrl(url);
@@ -1035,6 +1023,18 @@ export default function NotasPedidoStaffMain() {
         fotosLancadasConferenciaRef.current = merged.lancadas;
         lancamentosFotoConferenciaRef.current = merged.lancamentosPorFoto;
         setFotosLancadasUi(new Set(merged.lancadas));
+        const d = getData();
+        const nota = d?.notasPedido.find(n => n.id === notaId);
+        const count = nota ? contarFotosEnviadasNota(nota) : 0;
+        const idx = count > 0 ? (encontrarPrimeiraFotoPendente(count, merged.lancadas) ?? count - 1) : draft.fotoIdx;
+        setConferenciaFotoIdx(idx);
+        const itens = idx === draft.fotoIdx && !merged.lancadas.has(idx) && draft.itens.length
+          ? draft.itens
+          : d ? loadItensFromInstituicao(d, draft.instId, nota?.cooperativaId, merged.lancamentosPorFoto.get(idx)) : [];
+        conferenciaItensLiveRef.current = itens;
+        setConferenciaItens(itens);
+        setConferenciaTotaisUi(calcularTotaisConferenciaItens(itens, draft.descontoPct));
+        setConferenciaFotoSomenteLeitura(merged.lancadas.has(idx));
         return;
       }
 
@@ -1051,17 +1051,29 @@ export default function NotasPedidoStaffMain() {
   const carregarItensParaFotoConferencia = useCallback(
     (fotoIdx: number) => {
       const d = getData() ?? data;
-      if (!d || !conferenciaInstId) return;
+      if (!d || !conferenciaInstId) {
+        conferenciaItensLiveRef.current = [];
+        setConferenciaItens([]);
+        setConferenciaTotaisUi({ liquido: 0, bruto: 0, desconto: 0 });
+        setConferenciaFotoSomenteLeitura(false);
+        return;
+      }
       if (fotosLancadasConferenciaRef.current.has(fotoIdx)) {
         const salvos = lancamentosFotoConferenciaRef.current.get(fotoIdx);
-        setConferenciaItens(loadItensFromInstituicao(d, conferenciaInstId, coopId, salvos));
+        const itens = loadItensFromInstituicao(d, conferenciaInstId, coopId, salvos);
+        conferenciaItensLiveRef.current = itens;
+        setConferenciaItens(itens);
+        setConferenciaTotaisUi(calcularTotaisConferenciaItens(itens, conferenciaDescontoPct));
         setConferenciaFotoSomenteLeitura(true);
         return;
       }
-      setConferenciaItens(loadItensFromInstituicao(d, conferenciaInstId, coopId));
+      const itens = loadItensFromInstituicao(d, conferenciaInstId, coopId);
+      conferenciaItensLiveRef.current = itens;
+      setConferenciaItens(itens);
+      setConferenciaTotaisUi(calcularTotaisConferenciaItens(itens, conferenciaDescontoPct));
       setConferenciaFotoSomenteLeitura(false);
     },
-    [data, conferenciaInstId, coopId]
+    [data, conferenciaInstId, coopId, conferenciaDescontoPct]
   );
 
   const sincronizarFotosLancadasComFicha = useCallback(
@@ -1157,52 +1169,6 @@ export default function NotasPedidoStaffMain() {
     [coopId, conferenciaDivisaoQtd, conferenciaDivisaoIds]
   );
 
-  const persistirFotoConferenciaNaFicha = useCallback(
-    (
-      fotoIdx: number,
-      totalFotos: number,
-      itensFoto: NotaPedidoItem[]
-    ): { ok: true } | { ok: false; error: string } => {
-      if (!user || !selectedNota) return { ok: false, error: "Entrega não selecionada." };
-      const aplicar = (d: AppData) =>
-        aplicarLancamentoFotoConferenciaEmDados(d, {
-          nota: selectedNota,
-          fotoIdx,
-          totalFotos,
-          itensFoto,
-          user,
-          conferenciaCooperadoId,
-          coopId,
-          conferenciaInstId,
-          conferenciaLocal,
-          conferenciaEscolaAvulsa,
-          conferenciaDescontoPct,
-          resolverDivisaoConferencia,
-        });
-      let saved = updateDataSafe((d) => aplicar(d));
-      if (!saved.ok) {
-        saved = updateDataSafe((d) => aplicar(liberarEspacoArmazenamento(d, 2)));
-      }
-      if (!saved.ok) {
-        saved = updateDataSafe((d) =>
-          aplicar(compactarFotosNoArmazenamento(liberarEspacoArmazenamento(d, 2)))
-        );
-      }
-      return saved.ok ? { ok: true } : { ok: false, error: saved.error };
-    },
-    [
-      user,
-      selectedNota,
-      conferenciaDescontoPct,
-      conferenciaCooperadoId,
-      coopId,
-      conferenciaInstId,
-      conferenciaLocal,
-      conferenciaEscolaAvulsa,
-      resolverDivisaoConferencia,
-    ]
-  );
-
   const lancarFotoConferenciaAtual = useCallback(
     (
       fotoIdx: number,
@@ -1241,39 +1207,25 @@ export default function NotasPedidoStaffMain() {
         return { ok: false, error: "Informe a quantidade de pelo menos um produto nesta foto." };
       }
 
-      const d0 = getDataOperationalTruth() ?? getData() ?? data;
-      if (!d0) return { ok: false, error: "Dados indisponíveis." };
-
-      const coopSel =
-        coopId && d0
-          ? listCooperadosDaCooperativa(d0, coopId).find((c) => c.id === conferenciaCooperadoId)
-          : undefined;
-      const nomeCoop =
-        coopSel?.nomeCompleto?.trim() ||
-        selectedNota.cooperadoNomeSnapshot?.trim() ||
-        getCooperadoNomeResolvido(d0, conferenciaCooperadoId, coopId);
-
-      const persistirNaFicha = (): { ok: boolean; error?: string } => {
-        const gravacao = persistirFotoConferenciaNaFicha(fotoIdx, totalFotos, r.itens);
-        if (!gravacao.ok) {
-          lancamentosFotoConferenciaRef.current.delete(fotoIdx);
-          fotosLancadasConferenciaRef.current.delete(fotoIdx);
-          setFotosLancadasUi(new Set(fotosLancadasConferenciaRef.current));
-          return {
-            ok: false,
-            error:
-              gravacao.error ||
-              "Não foi possível gravar esta foto na ficha. Libere espaço no aparelho e tente de novo.",
-          };
-        }
-        lancamentosFotoConferenciaRef.current.set(fotoIdx, r.itens);
-        fotosLancadasConferenciaRef.current.add(fotoIdx);
-        setFotosLancadasUi(new Set(fotosLancadasConferenciaRef.current));
+      // No AppData/ficha rebuilding or cloud sync between photos.
+      lancamentosFotoConferenciaRef.current.set(fotoIdx, r.itens);
+      fotosLancadasConferenciaRef.current.add(fotoIdx);
+      persistirDraftConferenciaEmMemoria();
+      const draft = getConferenciaDraftMemoria(selectedNota.id);
+      const gravacao = draft && coopId
+        ? salvarConferenciaCheckpoint(
+            conferenciaCheckpointKey(user.id, coopId, selectedNota.id, selectedNota.relancadaEm),
+            { ...draft, fotoIdx: Math.min(fotoIdx + 1, totalFotos - 1), itens: [] }
+          )
+        : { ok: false, error: "Não foi possível preparar o rascunho da conferência." };
+      if (!gravacao.ok) {
+        lancamentosFotoConferenciaRef.current.delete(fotoIdx);
+        fotosLancadasConferenciaRef.current.delete(fotoIdx);
         persistirDraftConferenciaEmMemoria();
-        return { ok: true };
-      };
-
-      return persistirNaFicha();
+        return { ok: false, error: gravacao.error };
+      }
+      setFotosLancadasUi(new Set(fotosLancadasConferenciaRef.current));
+      return { ok: true };
     },
     [
       user,
@@ -1290,24 +1242,7 @@ export default function NotasPedidoStaffMain() {
       conferenciaDivisaoIds,
       resolverDivisaoConferencia,
       persistirDraftConferenciaEmMemoria,
-      persistirFotoConferenciaNaFicha,
     ]
-  );
-
-  const executarSlideshowLeveConferenciaMultiFoto = useCallback(
-    async (nota: NotaPedido, total: number) => {
-      const slideMs = Math.min(slideMsConferenciaLancamentoSequencia(total), 400);
-      for (let idx = 0; idx < total; idx++) {
-        const cacheKey = conferenciaFotoCacheKey(nota.id, idx);
-        const url = conferenciaFotoCacheRef.current.get(cacheKey);
-        if (url) {
-          setLancamentoSequencia({ url, displayIdx: idx, total });
-          await delayMs(slideMs);
-        }
-      }
-      setLancamentoSequencia(null);
-    },
-    []
   );
 
   const aquecerUiConferencia = useCallback(() => {
@@ -1346,11 +1281,9 @@ export default function NotasPedidoStaffMain() {
       setConferirErrors({});
       setConferenciaFotoErro("");
       const emCache = conferenciaFotoJaEmCache(selectedNota.id, clamped);
-      startTransition(() => {
-        setConferenciaFotoCarregando(!emCache);
-        setConferenciaFotoIdx(clamped);
-        setLancamentoSequencia(null);
-      });
+      if (!emCache) setConferenciaFotoAtualUrl(null);
+      setConferenciaFotoCarregando(!emCache);
+      setConferenciaFotoIdx(clamped);
       carregarItensParaFotoConferencia(clamped);
       void loadConferenciaFoto(selectedNota, clamped);
     },
@@ -1405,7 +1338,7 @@ export default function NotasPedidoStaffMain() {
             setConferirErrors({ itens: lanc.error });
             return;
           }
-          setLancadoMsg(`Foto ${atual + 1} lançada na ficha. Preencha a foto ${clamped + 1}.`);
+          setLancadoMsg(`Foto ${atual + 1} salva no rascunho. Preencha a foto ${clamped + 1}.`);
           setTimeout(() => setLancadoMsg(""), 3500);
         } else if (clamped > atual + 1) {
           setConferirErrors({
@@ -2422,19 +2355,18 @@ export default function NotasPedidoStaffMain() {
       return;
     }
     if (!tabActive) return;
-    if (getInstituicoesCatalogo(getData(), coopId).length > 0) return;
     void (async () => {
       const cnpj = await resolveCooperativaCnpj(getData(), coopId, user);
       if (cnpj) {
         try {
-          await syncContratosFromCloud(cnpj);
+          await syncContratosFromCloud(cnpj, coopId);
         } catch {
           /* offline — mantém contratos locais */
         }
       }
     })();
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isCooperado, user?.id, coopId, tabActive]);
+  }, [isCooperado, user?.id, coopId, tabActive, data !== null]);
 
   useEffect(() => {
     if (!anexarModal || !data || !coopId) return;
@@ -3266,11 +3198,6 @@ export default function NotasPedidoStaffMain() {
       }
     }
     startTransition(() => {
-      if (lancamentoSequenciaTimerRef.current) {
-        clearTimeout(lancamentoSequenciaTimerRef.current);
-        lancamentoSequenciaTimerRef.current = null;
-      }
-      setLancamentoSequencia(null);
       setConferenciaTransicao(false);
       setConferenciaFotoErro("");
       setConferenciaDivisaoQtd(0);
@@ -3298,14 +3225,11 @@ export default function NotasPedidoStaffMain() {
     const d = getDataOperationalTruth() ?? getData() ?? data;
     const notaAnteriorId = selectedNota?.id;
     const aplicarEstado = () => {
-    if (lancamentoSequenciaTimerRef.current) {
-      clearTimeout(lancamentoSequenciaTimerRef.current);
-      lancamentoSequenciaTimerRef.current = null;
-    }
-    setLancamentoSequencia(null);
     setConferenciaFotoErro("");
     const mesmaNota = notaAnteriorId === nota.id;
     if (!mesmaNota) {
+      // Uma leitura da nota anterior pode terminar durante a troca.
+      conferenciaFotoLoadGenRef.current += 1;
       setConferenciaFotoIdx(0);
       resetConferenciaPorFoto();
       setConferenciaFotoAtualUrl(null);
@@ -3316,6 +3240,23 @@ export default function NotasPedidoStaffMain() {
       notaComFoto = d.notasPedido.find((n) => n.id === nota.id) ?? nota;
     }
     const totalFotos = contarFotosEnviadasNota(notaComFoto);
+    if (!mesmaNota && user && coopId && notaComFoto.status === "aguardando_conferencia") {
+      const checkpoint = lerConferenciaCheckpoint(
+        conferenciaCheckpointKey(user.id, coopId, notaComFoto.id, notaComFoto.relancadaEm), notaComFoto.id
+      );
+      clearConferenciaDraftMemoria(notaComFoto.id);
+      if (checkpoint) setConferenciaDraftMemoria(checkpoint);
+    }
+    if (!mesmaNota && totalFotos === 1) {
+      const cnpj = notaComFoto.cooperativaCnpj ?? (d && coopId ? getCooperativaCnpj(d, coopId) : undefined);
+      const emCache = cnpj ? getConferenciaFotoBlobCachedIfLoaded(cnpj, nota.id, 0) : undefined;
+      const inline = resolveFotoInlineConferenciaNota(notaComFoto, 0);
+      const pronta = emCache ?? (inline && !isFotoInlineMiniaturaFallback(notaComFoto, 0, inline) ? inline : null);
+      if (pronta) {
+        setConferenciaFotoAtualUrl(pronta);
+        setConferenciaFotoCarregando(false);
+      }
+    }
     setSelectedNota(
       nota.status === "aguardando_conferencia"
         ? {
@@ -3423,6 +3364,28 @@ export default function NotasPedidoStaffMain() {
       if (opts?.transicao) setConferenciaTransicao(false);
     }
   };
+
+  // Enquanto o responsável confere a atual, prepara só a primeira foto da próxima.
+  useEffect(() => {
+    if (!conferirModal || !selectedNota || !coopId || !data) return;
+    const pendentes = listarPendentesConferenciaResponsavel(data, coopId);
+    const ids = filaConferenciaRef.current?.ordem ?? [];
+    const pos = ids.indexOf(selectedNota.id);
+    const proximas = pos >= 0 ? ids.slice(pos + 1) : [];
+    const porId = new Map(pendentes.map((n) => [n.id, n]));
+    const chaveAtual = getChaveGrupoConferencia(selectedNota, data, coopId);
+    const proxima = proximas.map((id) => porId.get(id)).find(Boolean)
+      ?? pendentes.find((n) => n.id !== selectedNota.id && getChaveGrupoConferencia(n, data, coopId) === chaveAtual)
+      ?? pendentes.find((n) => n.id !== selectedNota.id);
+    if (!proxima || !notaTemFotoArmazenadaNaNuvem(proxima)) return;
+    const cnpj = getCooperativaCnpj(data, coopId) ?? proxima.cooperativaCnpj;
+    if (!cnpj) return;
+    let ativa = true;
+    void loadConferenciaFotoPrefetchModule().then((m) => {
+      if (ativa) void m.fetchConferenciaFotoPartCached(cnpj, proxima.id, 0, contarFotosEnviadasNota(proxima), { preview: true });
+    });
+    return () => { ativa = false; };
+  }, [conferirModal, selectedNota, coopId, data]);
 
   const listarPendentesConferencia = (
     d: AppData,
@@ -3569,80 +3532,18 @@ export default function NotasPedidoStaffMain() {
 
   const handleConferenciaDraftCommit = useCallback(
     (items: ConferenciaItemRow[]) => {
-      conferenciaItensLiveRef.current = items as ItemForm[];
-      setConferenciaItens(items as ItemForm[]);
-      setConferirErrors((e) => ({ ...e, itens: undefined }));
-      setConferenciaTotaisUi(calcularTotaisConferenciaItens(items as ItemForm[], conferenciaDescontoPct));
+      if (conferenciaItensLiveRef.current !== items) return;
+      setConferirErrors((e) => e.itens ? ({ ...e, itens: undefined }) : e);
+      const total = calcularTotaisConferenciaItens(items as ItemForm[], conferenciaDescontoPct);
+      setConferenciaTotaisUi(previous => previous.bruto === total.bruto && previous.desconto === total.desconto && previous.liquido === total.liquido ? previous : total);
+      persistirDraftConferenciaEmMemoria();
     },
-    [conferenciaDescontoPct]
+    [conferenciaDescontoPct, persistirDraftConferenciaEmMemoria]
   );
 
   useEffect(() => {
     conferenciaItensLiveRef.current = conferenciaItens;
   }, [conferenciaItens]);
-
-  const aguardarSequenciaLancamentoFotos = useCallback(
-    async (nota: NotaPedido, total: number, opts?: { rapido?: boolean }): Promise<void> => {
-      if (total === 0 || opts?.rapido) return;
-
-      if (lancamentoSequenciaTimerRef.current) {
-        clearTimeout(lancamentoSequenciaTimerRef.current);
-        lancamentoSequenciaTimerRef.current = null;
-      }
-
-      const slideMs = slideMsConferenciaLancamentoSequencia(total);
-
-      return new Promise((resolve) => {
-        let idx = 0;
-        let settled = false;
-        const finish = () => {
-          if (settled) return;
-          settled = true;
-          if (lancamentoSequenciaTimerRef.current) {
-            clearTimeout(lancamentoSequenciaTimerRef.current);
-            lancamentoSequenciaTimerRef.current = null;
-          }
-          setLancamentoSequencia(null);
-          resolve();
-        };
-        const hardStopMs = Math.min(8000, Math.max(1800, total * slideMs + 900));
-        const hardStop = setTimeout(finish, hardStopMs);
-
-        const mostrar = async () => {
-          try {
-            const cacheKey = conferenciaFotoCacheKey(nota.id, idx);
-            const url =
-              conferenciaFotoCacheRef.current.get(cacheKey) ??
-              (await Promise.race([
-                loadConferenciaFoto(nota, idx),
-                new Promise<null>((res) => setTimeout(() => res(null), 4000)),
-              ]));
-            if (url) {
-              setLancamentoSequencia({ url, displayIdx: idx, total });
-            }
-          } catch {
-            /* slideshow opcional — não bloquear fila */
-          }
-        };
-
-        void mostrar();
-
-        const avancar = () => {
-          idx += 1;
-          if (idx >= total) {
-            clearTimeout(hardStop);
-            finish();
-            return;
-          }
-          void mostrar();
-          lancamentoSequenciaTimerRef.current = setTimeout(avancar, slideMs);
-        };
-
-        lancamentoSequenciaTimerRef.current = setTimeout(avancar, slideMs);
-      });
-    },
-    [loadConferenciaFoto]
-  );
 
   const handleLancarNota = () => {
     if (lancandoRef.current || !user || !data || !selectedNota) return;
@@ -3670,16 +3571,6 @@ export default function NotasPedidoStaffMain() {
       itensConferenciaAtivos,
       conferenciaDescontoPct
     ).liquido;
-
-    if (multiFoto && !ultimaFoto) {
-      if (lancamentoSequenciaTimerRef.current) {
-        clearTimeout(lancamentoSequenciaTimerRef.current);
-        lancamentoSequenciaTimerRef.current = null;
-      }
-      setLancamentoSequencia(null);
-    } else if (lancamentoSequencia) {
-      return;
-    }
 
     const errors: typeof conferirErrors = {};
     if (isDivisaoEntregaHabilitada() && conferenciaDivisaoQtd >= 2) {
@@ -3737,12 +3628,13 @@ export default function NotasPedidoStaffMain() {
       }
       setConferirErrors({});
       const proxIdx = Math.min(fotoAtual + 1, qtdFotosAprovadas - 1);
-      setLancadoMsg(`Foto ${fotoAtual + 1} de ${qtdFotosAprovadas} registrada. Preencha a foto ${proxIdx + 1}.`);
+      setLancadoMsg(`Foto ${fotoAtual + 1} de ${qtdFotosAprovadas} salva no rascunho. Preencha a foto ${proxIdx + 1}.`);
       setTimeout(() => setLancadoMsg(""), 2800);
       avancarParaFotoConferencia(proxIdx);
       return;
     }
 
+    let itensFotoFinal: NotaPedidoItem[] | undefined;
     if (multiFoto) {
       const dSync = getDataOperationalTruth() ?? getData() ?? data;
       const reid = reidratarProgressoMultiFotoConferencia(dSync, selectedNota.id, qtdFotosAprovadas);
@@ -3760,15 +3652,26 @@ export default function NotasPedidoStaffMain() {
         !fotosLancadasConferenciaRef.current.has(fotoAtual) &&
         !conferenciaFotoSomenteLeitura
       ) {
-        const lanc = lancarFotoConferenciaAtual(fotoAtual, qtdFotosAprovadas, { uiFirst: true });
-        if (!lanc.ok) {
-          setConferirErrors({ itens: lanc.error });
-          return;
+        const comFotoAtual = new Set(fotosLancadasConferenciaRef.current).add(fotoAtual);
+        if (validarTodasFotosLancadasConferencia(comFotoAtual, qtdFotosAprovadas).ok) {
+          // A última foto entra na mesma gravação que confirma a entrega.
+          itensFotoFinal = calcularItensNota(
+            itensConferenciaAtivos.map(i => ({ ...i, valorBruto: 0 })),
+            conferenciaDescontoPct
+          ).itens;
+        } else {
+          const lanc = lancarFotoConferenciaAtual(fotoAtual, qtdFotosAprovadas, { uiFirst: true });
+          if (!lanc.ok) {
+            setConferirErrors({ itens: lanc.error });
+            return;
+          }
         }
       }
 
       const gate = validarTodasFotosLancadasConferencia(
-        fotosLancadasConferenciaRef.current,
+        itensFotoFinal
+          ? new Set(fotosLancadasConferenciaRef.current).add(fotoAtual)
+          : fotosLancadasConferenciaRef.current,
         qtdFotosAprovadas
       );
       if (!gate.ok) {
@@ -3786,13 +3689,15 @@ export default function NotasPedidoStaffMain() {
     const concluirGravacaoAprovacao = () => {
     let notaAtualizada: NotaPedido | null = null;
     const notaId = selectedNota.id;
-    clearConferenciaDraftMemoria(notaId);
+    const lancamentosPorFoto = new Map(lancamentosFotoConferenciaRef.current);
+    if (itensFotoFinal) lancamentosPorFoto.set(fotoAtual, itensFotoFinal);
     const chaveAtual = getChaveGrupoConferencia(selectedNota, data, coopId);
     const coopNomeAprovar = getCooperadoNomeResolvido(data, conferenciaCooperadoId, coopId);
 
     const itensConsolidados = multiFoto
       ? consolidarItensLancamentoPorFoto(
-          lancamentosOrdenadosPorFoto(lancamentosFotoConferenciaRef.current, qtdFotosAprovadas)
+          lancamentosOrdenadosPorFoto(lancamentosPorFoto, qtdFotosAprovadas),
+          conferenciaDescontoPct
         )
       : itensConferenciaAtivos.map((i) => ({ ...i, valorBruto: 0 }));
     const calcConsolidado = calcularItensNota(itensConsolidados, conferenciaDescontoPct);
@@ -3812,6 +3717,7 @@ export default function NotasPedidoStaffMain() {
         : valorAprovado;
 
     let persistAprovacaoErro: string | undefined;
+    let persistAprovacaoPendente = false;
     let dadosAposAprovacao: AppData | null = null;
 
     beginConferenciaModalSaveBatch();
@@ -3879,20 +3785,14 @@ export default function NotasPedidoStaffMain() {
       if (divisao) {
         notaAtualizada = { ...notaAtualizada, divisaoEntrega: divisao };
       }
-      const fichasExistentes = d.fichaCorrida.filter((f) => f.notaPedidoId === selectedNota.id);
-      if (fichasExistentes.length > 0) {
-        notaAtualizada = sincronizarTotaisNotaComFichas(notaAtualizada!, d.fichaCorrida, {
-          forcarDescontoLiquido: true,
-          sincronizarBruto: fichasExistentes.length > 1,
-          preservarTotaisDoLancamentoAtual: true,
-        });
-      }
+      // Os itens acabados de conferir são a fonte deste fechamento. Uma ficha
+      // parcial antiga não pode substituir quantidades ou totais recém-digitados.
       const notasPedido = d.notasPedido.map((n) => (n.id === selectedNota.id ? notaAtualizada! : n));
 
       if (multiFoto) {
         let state = d;
         for (let idx = 0; idx < qtdFotosAprovadas; idx++) {
-          const itens = lancamentosFotoConferenciaRef.current.get(idx);
+          const itens = lancamentosPorFoto.get(idx);
           if (!itens?.length) continue;
           state = aplicarLancamentoFotoConferenciaEmDados(state, {
             nota: selectedNota,
@@ -3907,6 +3807,7 @@ export default function NotasPedidoStaffMain() {
             conferenciaEscolaAvulsa,
             conferenciaDescontoPct,
             resolverDivisaoConferencia,
+            finalizando: true,
           });
         }
         const baseData = { ...state, notasPedido };
@@ -3978,8 +3879,25 @@ export default function NotasPedidoStaffMain() {
         dadosAposAprovacao = savedAprovacao.data;
         markNotaConferenciaDecididaLocalmente(notaId);
       }
+    } catch (error) {
+      liberarLancamentoConferencia();
+      setConferirErrors({ itens: error instanceof Error ? error.message : "Não foi possível validar as somas da entrega." });
+      return;
     } finally {
-      const batchPersist = endConferenciaModalSaveBatch();
+      persistAprovacaoPendente = true;
+      const batchPersist = endConferenciaModalSaveBatch({
+        afterPaint: true,
+        onPersist: (result) => {
+          if (result.ok) {
+            const saved = getDataOperationalTruth().notasPedido.find(n => n.id === notaId);
+            if (coopId && saved?.status === "conferida" && saved.updatedAt === notaAtualizada?.updatedAt) {
+              removerConferenciaCheckpoint(conferenciaCheckpointKey(user.id, coopId, notaId, selectedNota.relancadaEm));
+            }
+          } else {
+            setSuccessMsg(`${result.error} O rascunho foi preservado neste aparelho. Aguarde a confirmação da nuvem antes de sair.`);
+          }
+        },
+      });
       if (!batchPersist.ok) persistAprovacaoErro = batchPersist.error;
     }
 
@@ -4015,12 +3933,15 @@ export default function NotasPedidoStaffMain() {
       return;
     }
 
+    if (!persistAprovacaoPendente && !persistAprovacaoErro && user && coopId) removerConferenciaCheckpoint(
+      conferenciaCheckpointKey(user.id, coopId, notaId, selectedNota.relancadaEm)
+    );
+    clearConferenciaDraftMemoria(notaId);
     removerNotaDaFilaSticky(notaId);
     requestAppSyncLight();
 
     const notaPatchSnapshot = notaAtualizada;
 
-    const notaAprovadaRef = selectedNota;
     let proxima = obterProximaNotaConferencia(chaveAtual, notaId);
     if (proxima?.id === notaId) proxima = null;
 
@@ -4066,55 +3987,47 @@ export default function NotasPedidoStaffMain() {
 
     if (proxima) {
       const mesmoGrupo = filaConferenciaRef.current?.chave === chaveAtual;
-      startTransition(() => {
-        if (filaConferenciaRef.current && mesmoGrupo) {
-          filaConferenciaRef.current.concluidas += 1;
-          setFilaConferenciaPos(filaConferenciaRef.current.concluidas + 1);
-        } else if (filaConferenciaRef.current) {
-          setFilaConferenciaPos(1);
-        }
-        void prepararConferenciaNota(proxima, { transicao: true });
-      });
+      if (filaConferenciaRef.current && mesmoGrupo) {
+        filaConferenciaRef.current.concluidas += 1;
+        setFilaConferenciaPos(filaConferenciaRef.current.concluidas + 1);
+      } else if (filaConferenciaRef.current) {
+        setFilaConferenciaPos(1);
+      }
+      void prepararConferenciaNota(proxima, { transicao: true });
       requestAnimationFrame(() => {
         requestAnimationFrame(() => liberarLancamentoConferencia());
       });
     } else {
-      void (async () => {
-        try {
-          if (!multiFoto) {
-            await aguardarSequenciaLancamentoFotos(notaAprovadaRef, qtdFotosAprovadas);
-          }
-          fecharConferirModal();
-        } catch {
-          /* ignore */
-        } finally {
-          liberarLancamentoConferencia();
-        }
-      })();
+      fecharConferirModal();
+      liberarLancamentoConferencia();
     }
     };
 
-    if (multiFoto) {
-      travarLancamentoConferencia();
-      void (async () => {
-        try {
-          concluirGravacaoAprovacao();
-          void executarSlideshowLeveConferenciaMultiFoto(selectedNota, qtdFotosAprovadas);
-        } catch (err) {
-          liberarLancamentoConferencia();
-          setConferirErrors({
-            itens:
-              err instanceof Error
-                ? err.message
-                : "Falha ao lançar as fotos na ficha do cooperado.",
-          });
-        }
-      })();
+    // Persist just this delivery's inputs first; a refresh can recover even if
+    // it happens before the full AppData snapshot or cloud confirmation.
+    persistirDraftConferenciaEmMemoria();
+    const draftFinal = getConferenciaDraftMemoria(selectedNota.id);
+    if (!draftFinal || !coopId) {
+      setConferirErrors({ itens: "Não foi possível salvar o rascunho desta entrega." });
       return;
     }
-
+    const checkpointFinal = salvarConferenciaCheckpoint(
+      conferenciaCheckpointKey(user.id, coopId, selectedNota.id, selectedNota.relancadaEm),
+      { ...draftFinal, itens: itensConferenciaAtivos, fotoIdx: fotoAtual }
+    );
+    if (!checkpointFinal.ok) {
+      setConferirErrors({ itens: checkpointFinal.error });
+      return;
+    }
     travarLancamentoConferencia();
-    concluirGravacaoAprovacao();
+    try {
+      concluirGravacaoAprovacao();
+    } catch (error) {
+      liberarLancamentoConferencia();
+      setConferirErrors({
+        itens: error instanceof Error ? error.message : "Não foi possível concluir o lançamento.",
+      });
+    }
   };
 
   const handleRejeitarNota = () => {
@@ -4158,6 +4071,7 @@ export default function NotasPedidoStaffMain() {
     markNotaConferenciaDecididaLocalmente(notaId);
     removerNotaDaFilaSticky(notaId);
 
+    if (coopId) removerConferenciaCheckpoint(conferenciaCheckpointKey(user.id, coopId, notaId, selectedNota.relancadaEm));
     clearConferenciaDraftMemoria(notaId);
     const dAtual = getDataOperationalTruth() ?? data;
     const chaveAtual = getChaveGrupoConferencia(selectedNota, dAtual, coopId);
@@ -4557,6 +4471,7 @@ export default function NotasPedidoStaffMain() {
         <nav
           className="mb-4 rounded-xl border border-gray-200 bg-white p-1.5 shadow-sm flex flex-wrap gap-1 sticky top-0 z-20"
           aria-label="Seções de entregas"
+          onClickCapture={(e) => { const button = (e.target as HTMLElement).closest("button"); if (button && !button.dataset.adicionarImagens) setAdicionarImagens(false); }}
         >
           <button
             type="button"
@@ -4568,7 +4483,7 @@ export default function NotasPedidoStaffMain() {
             }}
             className={cn(
               "flex-1 min-w-[7rem] px-3 py-2.5 text-sm font-semibold rounded-lg transition-colors",
-              vistaResponsavel === "fila" || vistaResponsavel === "cooperado"
+              !adicionarImagens && (vistaResponsavel === "fila" || vistaResponsavel === "cooperado")
                 ? "bg-green-600 text-white shadow-sm"
                 : "text-gray-600 hover:bg-gray-100"
             )}
@@ -4584,7 +4499,7 @@ export default function NotasPedidoStaffMain() {
             onPointerEnter={prefetchStaffNotasLancamentosAbertoChunk}
             className={cn(
               "flex-1 min-w-[7rem] px-3 py-2.5 text-sm font-semibold rounded-lg transition-colors",
-              vistaResponsavel === "aberto"
+              !adicionarImagens && vistaResponsavel === "aberto"
                 ? "bg-green-600 text-white shadow-sm"
                 : "text-gray-600 hover:bg-gray-100"
             )}
@@ -4601,7 +4516,7 @@ export default function NotasPedidoStaffMain() {
               onPointerEnter={prefetchStaffNotasCorrecoesChunk}
               className={cn(
                 "flex-1 min-w-[7rem] px-3 py-2.5 text-sm font-semibold rounded-lg transition-colors",
-                vistaResponsavel === "correcoes"
+                !adicionarImagens && vistaResponsavel === "correcoes"
                   ? "bg-green-600 text-white shadow-sm"
                   : "text-gray-600 hover:bg-gray-100"
               )}
@@ -4615,16 +4530,25 @@ export default function NotasPedidoStaffMain() {
             onPointerEnter={prefetchStaffNotasHistoricoChunk}
             className={cn(
               "flex-1 min-w-[7rem] px-3 py-2.5 text-sm font-semibold rounded-lg transition-colors",
-              vistaResponsavel === "historico"
+              !adicionarImagens && vistaResponsavel === "historico"
                 ? "bg-green-600 text-white shadow-sm"
                 : "text-gray-600 hover:bg-gray-100"
             )}
           >
             Histórico
           </button>
+          {check("notas_pedido", "create") && <button type="button" data-adicionar-imagens="true" onClick={() => { setImagensVisitado(true); setAdicionarImagens(true); }} aria-pressed={adicionarImagens}
+            className={cn("flex-1 min-w-[7rem] px-3 py-2.5 text-sm font-semibold rounded-lg transition-colors", adicionarImagens ? "bg-green-600 text-white shadow-sm" : "text-gray-600 hover:bg-gray-100")}>
+            Adicionar serviço
+          </button>}
         </nav>
       )}
 
+      {!isCooperado && imagensVisitado && coopId && <div hidden={!adicionarImagens}>
+        <ResponsavelAdicionarImagens key={coopId} coopId={coopId} cooperados={cooperadosCoop} instituicoes={instituicoesCadastradas}
+          onSent={() => { setSuccessMsg("Imagens enviadas à nuvem. A entrega está na fila para conferência."); trocarVistaResponsavel("fila"); setStatusFilter("aguardando_conferencia"); setFiltroCooperadoId(""); setAbaConferenciaKey(""); }} />
+      </div>}
+      <div hidden={adicionarImagens}>
       {successMsg && (
         <AlertBanner variant="success" title="Entrega enviada!" onDismiss={() => setSuccessMsg("")}>
           {successMsg}
@@ -4836,7 +4760,7 @@ export default function NotasPedidoStaffMain() {
               </div>
 
               {vistaConteudo === "fila" && (
-                <div>
+                <div data-staff-queue-ready>
                   <h2 className="text-sm font-semibold text-gray-800 mb-2">
                     Cooperados com entrega pendente
                   </h2>
@@ -4978,7 +4902,7 @@ export default function NotasPedidoStaffMain() {
                 </Button>
               </div>
             ) : (
-              <div className="rounded-2xl border border-green-200 bg-green-50/60 px-5 py-6 text-center">
+              <div data-staff-queue-ready className="rounded-2xl border border-green-200 bg-green-50/60 px-5 py-6 text-center">
                 <CheckCircle size={32} className="mx-auto text-green-600 mb-2" />
                 <p className="text-base font-semibold text-green-900">Tudo em dia</p>
                 <p className="text-sm text-green-800/80 mt-1 max-w-md mx-auto">
@@ -5196,6 +5120,7 @@ export default function NotasPedidoStaffMain() {
         disabled={processandoFoto || enviando || limiteFotosSessaoAtingido}
       />
 
+      </div>
       {anexarModal && (
       <Modal
         open={anexarModal}
@@ -5779,16 +5704,13 @@ export default function NotasPedidoStaffMain() {
       } size="full"
         footer={selectedNota && isNotaNaFilaConferenciaResponsavel(selectedNota.status) && check("notas_pedido", "approve") ? (
           <div className="flex flex-col sm:flex-row gap-2 justify-between">
-            <Button variant="danger" onClick={() => { setMotivoRejeicao(""); setRejectModal(true); }} disabled={conferenciaLancandoUi || conferenciaTransicao || Boolean(lancamentoSequencia) || (syncingForUi && !conferirModal)}>
+            <Button variant="danger" onClick={() => { setMotivoRejeicao(""); setRejectModal(true); }} disabled={conferenciaLancandoUi || conferenciaTransicao || (syncingForUi && !conferirModal)}>
               <XCircle size={18} /> Pedir correção
             </Button>
-            <Button size="lg" onClick={handleLancarNota} disabled={conferenciaLancandoUi || conferenciaTransicao || Boolean(lancamentoSequencia) || (syncingForUi && !conferirModal)}>
+            <Button size="lg" onClick={handleLancarNota} disabled={conferenciaLancandoUi || conferenciaTransicao || (syncingForUi && !conferirModal)}>
               <CheckCircle size={18} />
               {(() => {
                 if (conferenciaLancandoUi) return "Lançando na ficha…";
-                if (lancamentoSequencia) {
-                  return `Lançando foto ${lancamentoSequencia.displayIdx + 1} de ${lancamentoSequencia.total}…`;
-                }
                 if (conferenciaTransicao) return "Carregando próxima entrega…";
                 if (!selectedNota) return "Aprovar e lançar na ficha";
                 const qtdFotosBtn = contarFotosEnviadasNota(selectedNota);
@@ -5836,16 +5758,16 @@ export default function NotasPedidoStaffMain() {
               selectedNota={selectedNota}
               data={data}
               coopId={coopId}
-              lancamentoSequencia={lancamentoSequencia}
+              lancamentoSequencia={null}
               conferenciaFotoIdx={conferenciaFotoIdx}
               conferenciaFotoCarregando={conferenciaFotoCarregando}
               conferenciaFotoAtualUrl={conferenciaFotoAtualUrl}
               conferenciaFotoErro={conferenciaFotoErro}
               conferenciaTransicao={conferenciaTransicao}
               fotosLancadasUi={fotosLancadasUi}
+              progressoEmRascunho
               onAmpliarFoto={() => setConferenciaFotoAmpliada(true)}
               onFotoImgError={(idx) => {
-                if (lancamentoSequencia) return;
                 if (idx !== conferenciaFotoIdx) return;
                 const key = conferenciaFotoCacheKey(selectedNota.id, idx);
                 const prevUrl = conferenciaFotoCacheRef.current.get(key);
@@ -5887,7 +5809,7 @@ export default function NotasPedidoStaffMain() {
             <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 lg:p-6 space-y-4 bg-gray-50">
               {filaConferenciaTotal > 1 && (
                 <AlertBanner variant="info" title={`Fila: ${filaConferenciaPos} de ${filaConferenciaTotal} entregas`}>
-                  Ao aprovar, a próxima entrega abre aqui mesmo — sem fechar a tela — até lançar todas.
+                  Cada foto fica salva neste aparelho. Ao concluir a entrega, os valores entram na ficha e sincronizam em segundo plano; a próxima entrega abre aqui mesmo.
                 </AlertBanner>
               )}
               {(() => {
@@ -6064,13 +5986,14 @@ export default function NotasPedidoStaffMain() {
               </FormField>
 
               <NotasPedidoConferirItensTable
+                key={`${selectedNota.id}:${conferenciaFotoIdx}:${conferenciaInstId}`}
                 selectedNota={selectedNota}
                 conferenciaInstNome={conferenciaInstNome}
                 conferenciaFotoSomenteLeitura={conferenciaFotoSomenteLeitura}
                 conferenciaFotoIdx={conferenciaFotoIdx}
                 conferenciaDescontoPct={conferenciaDescontoPct}
                 conferenciaItens={conferenciaItens}
-                conferenciaDraftKey={`${selectedNota.id}:${conferenciaFotoIdx}`}
+                conferenciaDraftKey={`${selectedNota.id}:${conferenciaFotoIdx}:${conferenciaInstId}`}
                 conferirErrorsItens={conferirErrors.itens}
                 onDraftLiveChange={handleConferenciaDraftLive}
                 onDraftCommit={handleConferenciaDraftCommit}
@@ -6141,7 +6064,7 @@ export default function NotasPedidoStaffMain() {
               </p>
             )}
             {!isCooperado && (
-              <p className="text-sm"><strong>Cooperado:</strong> {getCooperadoNome(data.cooperados, selectedNota.cooperadoId)}</p>
+              <p className="text-sm"><strong>Cooperado:</strong> {getNomeGrupoConferencia([selectedNota], data, coopId)}</p>
             )}
             <p className="text-sm"><strong>Escola:</strong> {getEscolaNotaLabel(selectedNota, data.instituicoes)}</p>
             <p className="text-sm"><strong>Data:</strong> {formatDate(selectedNota.dataEntrega)}</p>

@@ -14,7 +14,7 @@ import {
 } from "../src/services/responsavelPainelIndex.ts";
 import { applyConferenciaOperacionalPushView } from "../src/services/conferenciaOperacionalPushScope.ts";
 import { anotarLinhasEmAbertoComBic } from "../src/lib/bic/anotarLinhasEmAbertoComBic.ts";
-import { lastroContagemFila } from "../src/utils/filaConferenciaSticky.ts";
+import { buildPendentesEstaveisConferencia, lastroContagemFila } from "../src/utils/filaConferenciaSticky.ts";
 import type { LinhaPagarCooperadoEmAberto } from "../src/services/relatorioService.ts";
 
 assert.ok(APP_BUILD_VERSION >= 458);
@@ -224,5 +224,22 @@ assert.ok(
   filaNova.some((n) => n.id === "n-10"),
   "Conferir lista a nota nova mesmo com lastro de fichas"
 );
+
+resetResponsavelPainelIndexCache();
+const notaAntiga = { ...nota(1), status: "aguardando_conferencia" as const, dataConferencia: undefined };
+const filaAntesDoPix = { ...dataComNCooperados(1), fichaCorrida: [], notasPedido: [notaAntiga] };
+assert.equal(listNotasFilaConferenciaResponsavel(filaAntesDoPix, COOP).length, 1);
+const filaDepoisDoPix = { ...filaAntesDoPix, pagamentosCooperado: [pixConfirmado(1)] };
+assert.equal(listNotasFilaConferenciaResponsavel(filaDepoisDoPix, COOP).length, 0);
+const sticky = { ids: new Set([notaAntiga.id]), snapshot: new Map([[notaAntiga.id, notaAntiga]]) };
+assert.deepEqual(buildPendentesEstaveisConferencia(filaDepoisDoPix, [notaAntiga], new Set(), COOP, sticky), []);
+assert.equal(sticky.ids.size, 0);
+
+resetResponsavelPainelIndexCache();
+const dadosComDois = dataComNCooperados(2);
+const pagarPrimeiro = { ...dadosComDois, pagamentosCooperado: [pixConfirmado(1)] };
+const pagarSegundo = { ...dadosComDois, pagamentosCooperado: [pixConfirmado(2)] };
+assert.deepEqual(getRelatorioLancamentosEmAbertoResponsavel(pagarPrimeiro, COOP).map(l => l.cooperadoId), ["c-2"]);
+assert.deepEqual(getRelatorioLancamentosEmAbertoResponsavel(pagarSegundo, COOP).map(l => l.cooperadoId), ["c-1"]);
 
 console.log("ok: conferir leitura contrato v458 — snapshot + lastro + BIC");

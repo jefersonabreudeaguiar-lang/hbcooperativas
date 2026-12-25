@@ -52,7 +52,10 @@ function persistDomainRevisionsShardHint(): void {
   }
 }
 
-export function touchAppDataDomains(domains: Iterable<AppDataNotifyDomain>): void {
+export function touchAppDataDomains(
+  domains: Iterable<AppDataNotifyDomain>,
+  { persist = true }: { persist?: boolean } = {},
+): void {
   const touched = new Set<AppDataNotifyDomain>();
   for (const d of domains) touched.add(d);
   if (!touched.size) return;
@@ -60,7 +63,7 @@ export function touchAppDataDomains(domains: Iterable<AppDataNotifyDomain>): voi
     domainRevision[d] += 1;
     notifyDomain(d);
   }
-  persistDomainRevisionsShardHint();
+  if (persist) persistDomainRevisionsShardHint();
 }
 
 function arrayTouched<T>(before: T[] | undefined, after: T[] | undefined): boolean {
@@ -92,11 +95,14 @@ export function inferAppDataDomainsTouched(before: AppData, after: AppData): App
     arrayTouched(before.fichaCorrida, after.fichaCorrida) ||
     arrayTouched(before.pagamentosCooperado, after.pagamentosCooperado) ||
     arrayTouched(before.arquivosMensais, after.arquivosMensais) ||
+    arrayTouched(before.valoresAvulsosReceber, after.valoresAvulsosReceber) ||
+    arrayTouched(before.cotas, after.cotas) ||
     arrayTouched(before.mensalidades, after.mensalidades) ||
     arrayTouched(before.descontos, after.descontos) ||
     arrayTouched(before.pagamentos, after.pagamentos) ||
     arrayTouched(before.financeiro, after.financeiro) ||
     arrayTouched(before.livroCaixa, after.livroCaixa) ||
+    arrayTouched(before.livroCaixaExcluidos, after.livroCaixaExcluidos) ||
     arrayTouched(before.fechamentos, after.fechamentos)
   ) {
     out.add("financeiro");

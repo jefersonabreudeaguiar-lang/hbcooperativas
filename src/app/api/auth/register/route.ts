@@ -46,6 +46,7 @@ export async function POST(request: Request) {
 
   const supabase = getSupabaseAdmin()!;
   const user = await upsertAppUserWithRoleRepair(supabase, {
+    createOnly: true,
     id,
     email,
     password,

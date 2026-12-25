@@ -1,3 +1,4 @@
+import { getMarketReceivableSnapshot } from "@/lib/supabase/hbCreditMarketReceivableSnapshot";
 import { randomBytes } from "crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { uploadSettlementComprovante } from "@/lib/supabase/hbCreditSettlementStorage";
@@ -614,7 +615,7 @@ export async function getDashboardResumo(
   const mesReferencia = getCurrentMesReferencia();
   const { start, end } = mesReferenciaRange(mesReferencia);
 
-  const [{ data: txsMes }, { data: recebiveisAbertos }, { data: cashbackRows }] = await Promise.all([
+  const [{ data: txsMes, error: txError }, snapshot, { data: cashbackRows, error: cashbackError }] = await Promise.all([
     supabase
       .from("hb_credit_transactions")
       .select("event_type, amount_cents, discount_cents, net_receivable_cents, credit_debited_cents, status")
@@ -623,17 +624,14 @@ export async function getDashboardResumo(
       .in("event_type", ["PAYMENT", "REFUND"])
       .gte("created_at", start)
       .lt("created_at", end),
-    supabase
-      .from("hb_credit_receivables")
-      .select("amount_cents, net_amount_cents, gross_amount_cents, status")
-      .eq("cooperative_cnpj", digits)
-      .in("status", ["OPEN", "ELIGIBLE", "PROCESSING"]),
+    getMarketReceivableSnapshot(supabase, digits),
     supabase
       .from("hb_credit_cashback_balances")
       .select("available_cents")
       .eq("cooperative_cnpj", digits),
   ]);
 
+  if (txError || cashbackError) throw new Error("Não foi possível atualizar os valores na nuvem.");
   let comprasBrutoCents = 0;
   let comprasQtd = 0;
   let estornosCents = 0;
@@ -659,10 +657,7 @@ export async function getDashboardResumo(
     }
   }
 
-  let recebivelMercadosAbertoCents = 0;
-  for (const r of recebiveisAbertos ?? []) {
-    recebivelMercadosAbertoCents += Number(r.net_amount_cents ?? r.amount_cents);
-  }
+  const recebivelMercadosAbertoCents = snapshot.summaries.reduce((sum, r) => sum + r.aReceberCents, 0);
 
   const cashbackSaldoCooperadosCents = (cashbackRows ?? []).reduce(
     (sum, row) => sum + Number(row.available_cents ?? 0),
@@ -1076,6 +1071,10 @@ async function writeLimiteCooperadoCents(
     .eq("cooperado_id", cooperadoId)
     .maybeSingle();
 
+  if (existing?.status === "suspended") {
+    return { ok: false, error: "Conta HB suspensa. Use o cadastro atual do cooperado." };
+  }
+
   const usado = existing ? Number(existing.amount_used_cents) : 0;
   if (novoLimiteCents < usado) {
     return { ok: false, error: "Novo limite não pode ser menor que o valor já usado." };
@@ -1153,6 +1152,10 @@ async function writeLimiteCooperadoAuthoritativeSync(
     .eq("cooperative_cnpj", digits)
     .eq("cooperado_id", cooperadoId)
     .maybeSingle();
+
+  if (existing?.status === "suspended") {
+    return { ok: false, error: "Conta HB suspensa. Use o cadastro atual do cooperado." };
+  }
 
   const usado = existing ? Number(existing.amount_used_cents) : 0;
   if (novoLimiteCents < usado) {
@@ -1413,6 +1416,13 @@ export async function syncLimiteCooperadoFromCreditoBase(
   | { ok: true; limite: ContaCoopLimiteCooperado; action?: "reset" | "tightened" | "synced" | "unchanged" }
   | { ok: false; error: string }
 > {
+  // Uma conta antiga suspensa pela reconciliação nunca ganha crédito de novo no sync.
+  const atualSuspensa = await supabase.from("hb_credit_accounts").select("*")
+    .eq("cooperative_cnpj", normalizeCnpj(cnpj)).eq("cooperado_id", cooperadoId).maybeSingle();
+  if (atualSuspensa.error) return { ok: false, error: atualSuspensa.error.message };
+  if (atualSuspensa.data?.status === "suspended") {
+    return { ok: true, limite: mapLimiteRow(atualSuspensa.data), action: "unchanged" };
+  }
   const base = Math.max(0, Math.round(Number(creditoBaseCents) || 0));
   if (base === 0) {
     if (opts?.liquidacaoConfirmadaPeloResponsavel === true && opts.pagamentoId) {
@@ -1728,11 +1738,12 @@ export async function registerParceiro(
 
 export async function listParceiros(supabase: SupabaseClient, cnpj: string): Promise<ContaCoopParceiro[]> {
   const digits = normalizeCnpj(cnpj);
-  const { data } = await supabase
+  const { data, error } = await supabase
     .from("hb_credit_partners")
     .select("*")
     .eq("cooperative_cnpj", digits)
     .order("created_at", { ascending: false });
+  if (error) throw new Error("Não foi possível consultar os mercados.");
   return (data ?? []).map((r) => mapParceiroRow(r as Record<string, unknown>));
 }
 
@@ -2245,13 +2256,14 @@ export async function setFinancialPin(
 
   const { data: existing } = await supabase
     .from("hb_credit_accounts")
-    .select("id, limit_released_cents, amount_used_cents, status")
+    .select("id, limit_released_cents, amount_used_cents, status, pin_hash")
     .eq("cooperative_cnpj", digits)
     .eq("cooperado_id", cooperadoId)
     .maybeSingle();
 
+  if (existing?.pin_hash) return { ok: false, error: "PIN já cadastrado. Solicite a redefinição ao responsável." };
   if (existing) {
-    const { error } = await supabase
+    const { data: changed, error } = await supabase
       .from("hb_credit_accounts")
       .update({
         pin_hash: pinHash,
@@ -2261,9 +2273,10 @@ export async function setFinancialPin(
         updated_at: now,
       })
       .eq("cooperative_cnpj", digits)
-      .eq("cooperado_id", cooperadoId);
+      .eq("cooperado_id", cooperadoId).is("pin_hash", null).select("id").maybeSingle();
 
     if (error) return { ok: false, error: error.message };
+    if (!changed) return { ok: false, error: "PIN já cadastrado. Solicite a redefinição ao responsável." };
     return { ok: true };
   }
 
@@ -2579,7 +2592,7 @@ export async function setPartnerFinancialPin(
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   const pinHash = await hashPassword(pin);
   const now = new Date().toISOString();
-  const { error } = await supabase
+  const { data: changed, error } = await supabase
     .from("hb_credit_partners")
     .update({
       pin_hash: pinHash,
@@ -2588,9 +2601,10 @@ export async function setPartnerFinancialPin(
       pin_locked_until: null,
       updated_at: now,
     })
-    .eq("id", partnerId);
+    .eq("id", partnerId).is("pin_hash", null).select("id").maybeSingle();
 
   if (error) return { ok: false, error: error.message };
+  if (!changed) return { ok: false, error: "PIN já cadastrado. Solicite a redefinição ao responsável." };
   return { ok: true };
 }
 
@@ -4229,27 +4243,6 @@ export async function refundPayment(
   };
 }
 
-export async function listRecebiveisParceiro(
-  supabase: SupabaseClient,
-  parceiroId: string,
-  limit = 20
-): Promise<{ id: string; amountCents: number; status: string; createdAt: string }[]> {
-  const { data } = await supabase
-    .from("hb_credit_receivables")
-    .select("id, amount_cents, status, created_at")
-    .eq("partner_id", parceiroId)
-    .neq("status", "SETTLED")
-    .order("created_at", { ascending: false })
-    .limit(limit);
-
-  return (data ?? []).map((r) => ({
-    id: String(r.id),
-    amountCents: Number(r.amount_cents),
-    status: receivableStatusFromDb(String(r.status)),
-    createdAt: String(r.created_at),
-  }));
-}
-
 export type PartnerIntentPaymentStatus = {
   status: IntentStatus;
   intentId: string;
@@ -5302,12 +5295,13 @@ export async function listSettlementsForPartner(
   parceiroId: string,
   limit = 12
 ): Promise<ContaCoopSettlement[]> {
-  const { data } = await supabase
+  const { data, error } = await supabase
     .from("hb_credit_settlements")
     .select("*")
     .eq("partner_id", parceiroId)
     .order("created_at", { ascending: false })
     .limit(limit);
+  if (error) throw new Error("Não foi possível consultar os pagamentos do mercado.");
   return (data ?? []).map((row) => mapSettlementRow(row as Record<string, unknown>));
 }
 

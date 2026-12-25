@@ -7,6 +7,9 @@ import type { AppData, NotaPedido } from "@/types";
 import { stripBinaryForPersist } from "@/utils/fotoEntrega";
 import { normalizeCnpj } from "@/utils/cooperativa";
 import { protectNotaAgainstStatusDowngrade } from "@/utils/notaStatus";
+import { compactPersisted, decodePersisted } from "@/lib/staff/appDataPersistIo";
+import { mergePagamentosCooperadoFromCloud } from "@/services/pagamentoRegistroMerge";
+import { isLancamentoManualEditavel } from "@/lib/livro-caixa/lancamentoManual";
 
 export type StaffGestaoRiqueza = {
   cooperados: number;
@@ -85,9 +88,10 @@ function persistLastGoodToSessionNow(cnpj: string, data: AppData): void {
     const json = JSON.stringify(slim);
     if (json.length > STAFF_GESTAO_LKG_MAX_CHARS) return;
     const key = staffLkgSessionKey(cnpj);
-    sessionStorage.setItem(key, json);
+    const compact = compactPersisted(json);
+    sessionStorage.setItem(key, compact);
     try {
-      localStorage.setItem(key, json);
+      localStorage.setItem(key, compact);
     } catch {
       /* quota / private — session ainda vale nesta aba */
     }
@@ -125,7 +129,7 @@ function bindStaffGestaoLkgPagehide(): void {
 function parseStaffLastGoodJson(raw: string | null, cnpj: string): AppData | null {
   if (!raw) return null;
   try {
-    const parsed = JSON.parse(raw) as AppData;
+    const parsed = JSON.parse(decodePersisted(raw) ?? "null") as AppData;
     if (!parsed || typeof parsed !== "object") return null;
     if (staffGestaoRiquezaTotal(medirRiquezaStaffGestao(parsed)) <= 0) return null;
     const owner = primaryStaffGestaoCnpjFromData(parsed);
@@ -162,7 +166,7 @@ function adoptLegacyLastGoodFromStore(store: Storage, cnpj: string): AppData | n
   try {
     const raw = store.getItem(STAFF_GESTAO_LKG_SESSION_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as AppData;
+    const parsed = JSON.parse(decodePersisted(raw) ?? "null") as AppData;
     if (!parsed || typeof parsed !== "object") return null;
     const owner = primaryStaffGestaoCnpjFromData(parsed);
     if (owner && owner !== cnpj) return null;
@@ -264,9 +268,14 @@ export function noteStaffGestaoLastGood(
   }
   const coopId = coopIdForCnpj(data, cnpj);
   const next = medirRiquezaStaffGestao(data, coopId);
-  if (staffGestaoRiquezaTotal(next) <= 0) return;
+  if (staffGestaoRiquezaTotal(next) <= 0 && !(data.livroCaixaExcluidos?.length)) return;
   const prev = lastGoodByCnpj.get(cnpj);
-  if (prev && staffGestaoSnapshotPoorer(next, medirRiquezaStaffGestao(prev, coopId))) return;
+  const prevSemExcluidos = prev ? {
+    ...prev,
+    livroCaixa: (prev.livroCaixa ?? []).filter((l) => !isLancamentoManualEditavel(l) ||
+      !(data.livroCaixaExcluidos ?? []).some((e) => e.id === l.id && (!e.cooperativaId || e.cooperativaId === l.cooperativaId))),
+  } : undefined;
+  if (prevSemExcluidos && staffGestaoSnapshotPoorer(next, medirRiquezaStaffGestao(prevSemExcluidos, coopId))) return;
   lastGoodByCnpj.set(cnpj, data);
   if (opts?.immediate) persistLastGoodToSessionNow(cnpj, data);
   else persistLastGoodToSession(cnpj, data);
@@ -297,6 +306,14 @@ export function peekStaffGestaoLastGood(cnpjHint?: string): AppData | null {
   const stored = readLastGoodFromSession(cnpj);
   if (stored) lastGoodByCnpj.set(cnpj, stored);
   return lastGoodByCnpj.get(cnpj) ?? null;
+}
+
+/** A successful full entry read supersedes the count-based device fallback. */
+export function confirmarStaffGestaoLastGoodCloud(data: AppData, cnpj: string): void {
+  const digits = normalizeCnpj(cnpj);
+  if (digits.length !== 14 || !coopIdForCnpj(data, digits)) throw new Error('Cooperativa inválida.');
+  lastGoodByCnpj.set(digits, data);
+  persistLastGoodToSessionNow(digits, data);
 }
 
 /** Persist/LKG ilegível — libera F5 sem tela branca (Chrome com blob corrompido). */
@@ -350,13 +367,18 @@ export function resetStaffGestaoSnapshotGuardForTests(): void {
   }
 }
 
-function uniaoPorId<T extends { id: string }>(prefer: T[], extra: T[]): T[] {
+function uniaoPorId<T extends { id: string; updatedAt?: string; createdAt?: string }>(prefer: T[], extra: T[]): T[] {
   const map = new Map<string, T>();
   for (const item of extra) {
     if (item?.id) map.set(item.id, item);
   }
   for (const item of prefer) {
-    if (item?.id) map.set(item.id, item);
+    if (!item?.id) continue;
+    const prev = map.get(item.id);
+    const prevTime = Date.parse(prev?.updatedAt ?? prev?.createdAt ?? "");
+    const nextTime = Date.parse(item.updatedAt ?? item.createdAt ?? "");
+    if (Number.isFinite(prevTime) && Number.isFinite(nextTime) && prevTime > nextTime) continue;
+    map.set(item.id, item);
   }
   return [...map.values()];
 }
@@ -390,6 +412,7 @@ export function preservarStaffGestaoContraWipe(
   baseline: AppData | null | undefined,
   incoming: AppData
 ): AppData {
+  if (readStaffSessionHint().role === 'contador') return incoming;
   const incomingCnpj = resolveStaffGestaoCnpj(incoming);
   const scopedPeek = incomingCnpj.length === 14 ? lastGoodByCnpj.get(incomingCnpj) : undefined;
   const baselineOk =
@@ -407,19 +430,22 @@ export function preservarStaffGestaoContraWipe(
   }
 
   const coopId = incomingCnpj ? coopIdForCnpj(lastro, incomingCnpj) ?? coopIdForCnpj(incoming, incomingCnpj) : undefined;
-  const excluidosLivro = new Set(
-    [...(lastro.livroCaixaExcluidos ?? []), ...(incoming.livroCaixaExcluidos ?? [])].map((e) => e.id)
-  );
-  const livroUnido = uniaoPorId(lastro.livroCaixa ?? [], incoming.livroCaixa ?? []).filter(
-    (l) => !excluidosLivro.has(l.id)
+  const exclusoesLivro = [...new Map(
+    [...(lastro.livroCaixaExcluidos ?? []), ...(incoming.livroCaixaExcluidos ?? [])]
+      .map((e) => [`${e.cooperativaId ?? ""}:${e.id}`, e])
+  ).values()];
+  const livroUnido = uniaoPorId(incoming.livroCaixa ?? [], lastro.livroCaixa ?? []).filter(
+    (l) => !isLancamentoManualEditavel(l) || !exclusoesLivro.some((e) =>
+      e.id === l.id && (!e.cooperativaId || e.cooperativaId === l.cooperativaId))
   );
   const origensUnidas = uniaoPorId(
-    lastro.livroCaixaOrigensCadastro ?? [],
-    incoming.livroCaixaOrigensCadastro ?? []
+    incoming.livroCaixaOrigensCadastro ?? [],
+    lastro.livroCaixaOrigensCadastro ?? []
   );
   const comLivroLastro: AppData = {
     ...incoming,
     livroCaixa: livroUnido,
+    livroCaixaExcluidos: exclusoesLivro,
     livroCaixaOrigensCadastro: origensUnidas,
   };
 
@@ -434,10 +460,10 @@ export function preservarStaffGestaoContraWipe(
 
   const kept: AppData = {
     ...comLivroLastro,
-    cooperados: uniaoPorId(lastro.cooperados ?? [], incoming.cooperados ?? []),
+    cooperados: uniaoPorId(incoming.cooperados ?? [], lastro.cooperados ?? []),
     notasPedido: uniaoNotasSemRebaixar(lastro.notasPedido ?? [], incoming.notasPedido ?? []),
-    fichaCorrida: uniaoPorId(lastro.fichaCorrida ?? [], incoming.fichaCorrida ?? []),
-    pagamentosCooperado: uniaoPorId(
+    fichaCorrida: uniaoPorId(incoming.fichaCorrida ?? [], lastro.fichaCorrida ?? []),
+    pagamentosCooperado: mergePagamentosCooperadoFromCloud(
       lastro.pagamentosCooperado ?? [],
       incoming.pagamentosCooperado ?? []
     ),

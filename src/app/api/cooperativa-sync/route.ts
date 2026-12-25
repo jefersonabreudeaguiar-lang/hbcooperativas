@@ -1,10 +1,12 @@
 import { NextResponse } from "next/server";
+import { publicacaoContratosApagariaItens } from "@/services/contratosPublicacaoGuard";
 import { getSupabaseAdmin, isSupabaseConfigured } from "@/lib/supabase/admin";
 import { normalizeCnpj } from "@/utils/cooperativa";
 import { guardCooperativaApi } from "@/lib/security/apiGuard";
 import { logServerMutationAudit } from "@/lib/security/serverAudit";
 import {
   fetchContratosSync,
+  CooperativaSyncStorageUnavailable,
   fetchOperacionalSync,
   uploadContratosSync,
   uploadOperacionalSync,
@@ -27,6 +29,7 @@ import {
   aplicarPreservacaoFinanceiraFullResetNoOperacional,
 } from "@/services/pagamentoRegistroMerge";
 import { reconciliarFichaFromNotasConferidas } from "@/services/notaPedidoService";
+import { idsDuplicadosInconsistentesFichaCorrida } from "@/services/fichaCorridaPagamentoGuard";
 import { markHbStaleBeforeOperacionalUpload } from "@/modules/hb-credit/engine/operationalAuthoritativeCreditBaseChange";
 
 export const dynamic = "force-dynamic";
@@ -34,7 +37,7 @@ export const revalidate = 0;
 /** POST operacional: guard HB + upload podem levar dezenas de segundos em cooperativas grandes. */
 export const maxDuration = 120;
 
-export async function GET(request: Request) {
+async function readSync(request: Request) {
   if (!isSupabaseConfigured()) {
     return NextResponse.json({ configured: false, contratos: null, operacional: null });
   }
@@ -51,6 +54,11 @@ export async function GET(request: Request) {
   const supabase = getSupabaseAdmin();
   if (!supabase) {
     return NextResponse.json({ configured: false, contratos: null, operacional: null });
+  }
+
+  if (searchParams.get("section") === "contratos") {
+    const contratos = await fetchContratosSync(supabase, cnpj);
+    return NextResponse.json({ configured: true, contratos });
   }
 
   if (searchParams.get("revisionOnly") === "1") {
@@ -83,7 +91,7 @@ export async function GET(request: Request) {
   return NextResponse.json({ configured: true, contratos, operacional });
 }
 
-export async function POST(request: Request) {
+async function writeSync(request: Request) {
   if (!isSupabaseConfigured()) {
     return NextResponse.json({ error: "Nuvem não configurada.", configured: false }, { status: 503 });
   }
@@ -112,6 +120,10 @@ export async function POST(request: Request) {
 
   const section = String(body.section);
   if (section === "contratos") {
+    const existing = await fetchContratosSync(supabase, cnpj);
+    if (publicacaoContratosApagariaItens(existing, body.payload)) {
+      return NextResponse.json({ error: "O catálogo recebido está vazio. Atualize os contratos da nuvem antes de publicar." }, { status: 409 });
+    }
     const uploaded = await uploadContratosSync(supabase, cnpj, body.payload as ContratosSyncPayload);
     if (!uploaded.ok) return NextResponse.json({ error: uploaded.error }, { status: 500 });
     if (guard.session) {
@@ -126,8 +138,17 @@ export async function POST(request: Request) {
   }
 
   if (section === "operacional") {
-    const existing = await fetchOperacionalSync(supabase, cnpj);
     const raw = body.payload as OperacionalSyncPayload;
+    if (Array.isArray(raw.fichaCorrida) && idsDuplicadosInconsistentesFichaCorrida(raw.fichaCorrida).length) {
+      return NextResponse.json(
+        {
+          error: "Sincronização interrompida porque o mesmo ID identifica lançamentos diferentes.",
+          code: "OPERACIONAL_FICHA_ID_DUPLICADO",
+        },
+        { status: 409 }
+      );
+    }
+    const existing = await fetchOperacionalSync(supabase, cnpj);
     if (existing?.fullReset === true) {
       const prevVer = existing.operationalResetVersion ?? 0;
       const nextVer = raw.operationalResetVersion ?? 0;
@@ -245,4 +266,24 @@ export async function POST(request: Request) {
   }
 
   return NextResponse.json({ error: "Seção desconhecida." }, { status: 400 });
+}
+
+async function withStorageErrorResponse(run: () => Promise<Response>): Promise<Response> {
+  try {
+    return await run();
+  } catch (error) {
+    if (!(error instanceof CooperativaSyncStorageUnavailable)) throw error;
+    return NextResponse.json(
+      { error: error.message, code: "SYNC_STORAGE_UNAVAILABLE" },
+      { status: 503 }
+    );
+  }
+}
+
+export function GET(request: Request) {
+  return withStorageErrorResponse(() => readSync(request));
+}
+
+export function POST(request: Request) {
+  return withStorageErrorResponse(() => writeSync(request));
 }

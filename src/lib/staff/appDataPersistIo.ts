@@ -4,6 +4,18 @@
  */
 import type { AppData } from "@/types";
 import { normalizeCnpj } from "@/utils/cooperativa";
+import { compressToUTF16, decompressFromUTF16 } from "lz-string";
+
+const COMPRESSED_PREFIX = "hb-json-lz-v1:";
+export function decodePersisted(raw: string | null): string | null {
+  if (!raw?.startsWith(COMPRESSED_PREFIX)) return raw;
+  return decompressFromUTF16(raw.slice(COMPRESSED_PREFIX.length)) || null;
+}
+export function compactPersisted(raw: string): string {
+  if (raw.startsWith(COMPRESSED_PREFIX)) return raw;
+  const compact = COMPRESSED_PREFIX + compressToUTF16(raw);
+  return compact.length < raw.length ? compact : raw;
+}
 
 function primaryStaffGestaoCnpjFromLegacyBlob(data: AppData): string {
   const ranked = (data.cooperativas ?? [])
@@ -23,10 +35,33 @@ function primaryStaffGestaoCnpjFromLegacyBlob(data: AppData): string {
 export const APP_DATA_STORAGE_KEY = "coopeagriplla_data";
 
 export type AppDataPersistStorage = {
+  readonly length?: number;
+  key?(index: number): string | null;
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
   removeItem(key: string): void;
 };
+
+/** Re-encode known JSON caches losslessly. Never remove data, media, queues or credentials. */
+export function compactarCachesAppSemPerda(store: AppDataPersistStorage, cnpj: string): void {
+  const keys = new Set([APP_DATA_STORAGE_KEY, staffGestaoPersistKey(cnpj), `hb-staff-gestao-lkg-v1:${cnpj}`, 'hb-staff-gestao-lkg-v1']);
+  if (store.key && typeof store.length === 'number') {
+    for (let i = 0; i < store.length; i++) {
+      const key = store.key(i);
+      if (key && /^(?:coopeagriplla_data(?::\d{14}(?::contador)?)?|hb-staff-gestao-lkg-v1(?::\d{14})?)$/.test(key)) keys.add(key);
+    }
+  }
+  const values = [...keys].map(key => ({ key, raw: store.getItem(key) })).filter((r): r is { key: string; raw: string } => Boolean(r.raw)).sort((a,b) => b.raw.length-a.raw.length);
+  for (const {key, raw} of values) {
+    if (raw.startsWith(COMPRESSED_PREFIX)) continue;
+    try {
+      const value = JSON.parse(raw);
+      if (!value || typeof value !== 'object') continue;
+      const compact = compactPersisted(raw);
+      if (compact.length < raw.length && decodePersisted(compact) === raw) store.setItem(key, compact);
+    } catch { /* Atomic setItem preserves every byte of the previous copy on failure. */ }
+  }
+}
 
 export type AppDataPersistHint = {
   role?: string;
@@ -44,7 +79,7 @@ function browserStorage(): AppDataPersistStorage | null {
 }
 
 function sessionLooksStaffGestao(role?: string): boolean {
-  return role === "responsavel" || role === "tesoureiro" || role === "admin";
+  return role === "responsavel" || role === "tesoureiro" || role === "admin" || role === 'contador';
 }
 
 function readSessionHint(storage?: AppDataPersistStorage): { role?: string; cnpj: string } {
@@ -94,7 +129,7 @@ function staffGestaoSemCnpj(hint: { role?: string; cnpj: string }): boolean {
 export function resolveAppDataStorageKey(opts?: AppDataPersistHint): string {
   const hint = resolveHint(opts);
   if (sessionLooksStaffGestao(hint.role) && hint.cnpj.length === 14) {
-    return staffGestaoPersistKey(hint.cnpj);
+    return staffGestaoPersistKey(hint.cnpj) + (hint.role === 'contador' ? ':contador' : '');
   }
   return APP_DATA_STORAGE_KEY;
 }
@@ -108,13 +143,18 @@ export function migrateLegacyAppDataIfMatches(
   const store = storage ?? browserStorage();
   if (!store) return null;
   try {
-    const raw = store.getItem(APP_DATA_STORAGE_KEY);
+    const raw = decodePersisted(store.getItem(APP_DATA_STORAGE_KEY));
     if (!raw) return null;
     const parsed = JSON.parse(raw) as AppData;
     if (!parsed || typeof parsed !== "object") return null;
     const owner = primaryStaffGestaoCnpjFromLegacyBlob(parsed);
     if (!owner || owner !== digits) return null;
-    store.setItem(staffGestaoPersistKey(digits), raw);
+    try { store.setItem(staffGestaoPersistKey(digits), raw); }
+    catch {
+      // A full browser must not turn an existing pending delivery into an empty base.
+      // The original legacy key stays intact even if migration cannot be persisted yet.
+      try { compactarCachesAppSemPerda(store, digits); store.setItem(staffGestaoPersistKey(digits), compactPersisted(raw)); } catch { /* read through original */ }
+    }
     return raw;
   } catch {
     return null;
@@ -127,10 +167,11 @@ export function readAppDataPersistRaw(opts?: AppDataPersistHint): string | null 
   if (staffGestaoSemCnpj(hint)) return null;
   const key = resolveAppDataStorageKey({ role: hint.role, cnpj: hint.cnpj, storage: hint.storage });
   if (key === APP_DATA_STORAGE_KEY) {
-    return hint.storage.getItem(APP_DATA_STORAGE_KEY);
+    return decodePersisted(hint.storage.getItem(APP_DATA_STORAGE_KEY));
   }
-  const scoped = hint.storage.getItem(key);
+  const scoped = decodePersisted(hint.storage.getItem(key));
   if (scoped) return scoped;
+  if (hint.role === 'contador') return null;
   return migrateLegacyAppDataIfMatches(hint.cnpj, hint.storage);
 }
 
@@ -144,7 +185,25 @@ export function writeAppDataPersistRaw(serialized: string, opts?: AppDataPersist
     hint.storage.setItem(key, serialized);
     return true;
   } catch {
-    return false;
+    // Sob quota, grava a mesma informação compactada. setItem é atômico:
+    // uma falha mantém a cópia anterior, sem apagar lançamentos pendentes.
+    if (!sessionLooksStaffGestao(hint.role)) return false;
+    try {
+      compactarCachesAppSemPerda(hint.storage, hint.cnpj);
+      // O lastro é uma segunda cópia da base; compactá-lo também libera
+      // espaço sem descartar nenhum registro ou chave de outra conta.
+      const backupKey = `hb-staff-gestao-lkg-v1:${hint.cnpj}`;
+      const backup = hint.storage.getItem(backupKey);
+      if (backup) {
+        try { hint.storage.setItem(backupKey, compactPersisted(backup)); } catch { /* preserva o anterior */ }
+      }
+      const compact = compactPersisted(serialized);
+      if (compact.length >= serialized.length) return false;
+      hint.storage.setItem(key, compact);
+      return true;
+    } catch {
+      return false;
+    }
   }
 }
 

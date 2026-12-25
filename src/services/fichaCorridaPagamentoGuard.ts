@@ -56,6 +56,10 @@ function indexFichaCorrida(list: FichaCorrida[] | undefined): FichaIndex {
   return { byId, duplicateConflictIds };
 }
 
+export function idsDuplicadosInconsistentesFichaCorrida(fichas: FichaCorrida[] | undefined): string[] {
+  return [...indexFichaCorrida(fichas).duplicateConflictIds];
+}
+
 function collectProtectedFichaIds(existing: OperacionalFichaCorridaSlice | null | undefined): Set<string> {
   const ids = new Set<string>();
   for (const pg of existing?.pagamentosCooperado ?? []) {

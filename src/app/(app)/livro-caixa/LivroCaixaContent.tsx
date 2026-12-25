@@ -13,10 +13,10 @@ import { PageHeader, Modal } from "@/components/ui/Table";
 import { Button } from "@/components/ui/Button";
 import { Input, Select, Textarea, FormField } from "@/components/ui/Form";
 import { Card } from "@/components/ui/Card";
-import { updateData, addAuditEntry, getData, getDataOperationalTruth, generateId } from "@/services/dataStore";
+import { updateData, updateDataSafe, addAuditEntry, getData, getDataOperationalTruth, generateId } from "@/services/dataStore";
 import { flushStaffGestaoLastGoodNow } from "@/lib/staff/staffGestaoSnapshotGuard";
 import { resolveCooperativaCnpj } from "@/services/notaPedidoCloudService";
-import { pushOperacionalToCloud } from "@/services/cooperativaSyncCloudService";
+import { pushLivroCaixaToCloud } from "@/services/cooperativaSyncCloudService";
 import { posProcessarIntegridadePagamentosCooperativa } from "@/services/pagamentoIntegridadeService";
 import { useReconciliarLivroCaixaGestao } from "@/hooks/useReconciliarLivroCaixaGestao";
 import {
@@ -31,17 +31,20 @@ import {
   getControleAnualLivroCaixa,
   isLancamentoManualEditavel,
   isLancamentoSemSequenciaLegado,
+  lancamentosLivroCaixa,
   mesesLivroCaixa,
   mesReferenciaInicialLivroCaixa,
-  dataInicioMovimentoLivroCaixa,
+  inicioPeriodoLivroCaixaComHistorico,
   parseNumeroSequenciaInput,
   podeExcluirLancamentoLivroCaixa,
   resumoLivroCaixa,
   solicitarEncerramentoAnoLivroCaixa,
 } from "@/services/livroCaixaService";
 import { APP_BUILD_VERSION } from "@/lib/appBuildVersion";
+import { ORIGENS_LANCAMENTO_MANUAL } from "@/lib/livro-caixa/lancamentoManual";
 import {
   gerarRelatorioLivroCaixaPlanilhaHtml,
+  gerarVolumeLivroCaixaHtml,
   type LivroCaixaRelatorioPlanilhaOpts,
 } from "@/utils/livroCaixaRelatorioHtml";
 import {
@@ -55,6 +58,7 @@ import {
 import { LivroCaixaPlanilhaTable } from "@/components/livro-caixa/LivroCaixaPlanilhaTable";
 import { LivroCaixaResumoCooperadosTable } from "@/components/livro-caixa/LivroCaixaResumoCooperadosTable";
 import {
+  calcularResumoLiquidoLivroCaixa,
   calcularResumoOperacionalLivroCaixa,
   calcularResumoPorCooperadoLivroCaixaCompleto,
 } from "@/services/livroCaixaResumoCooperado";
@@ -66,6 +70,7 @@ import {
   listarOrigensCadastroCooperativa,
   listarPastasLivroCaixa,
   nomePastaLivroCaixa,
+  pastaKeyDeLancamento,
   rotuloOrigemLancamento,
   type LivroCaixaPastaKey,
 } from "@/lib/livro-caixa/livroCaixaOrigemPastas";
@@ -75,7 +80,7 @@ import {
   nomeZipPacoteContabil,
 } from "@/services/livroCaixaExportContabil";
 import { downloadLivroCaixaPacoteContabilZip } from "@/utils/livroCaixaExportDownload";
-import { formatCurrency, formatDate, formatMesReferencia, getCurrentMesReferencia } from "@/utils/format";
+import { dataIsoCooperativa, formatCurrency, formatDate, formatMesReferencia, getCurrentMesReferencia } from "@/utils/format";
 import type { LivroCaixaOrigem, LivroCaixaTipo, Action, Resource } from "@/types";
 
 const LIVRO_CAIXA_DATA_DOMAINS: AppDataNotifyDomain[] = ["financeiro", "operacional"];
@@ -100,21 +105,28 @@ export default function LivroCaixaPage() {
   const [tipo, setTipo] = useState<LivroCaixaTipo>("credito");
   const [valor, setValor] = useState("");
   const [historico, setHistorico] = useState("");
-  const [dataLanc, setDataLanc] = useState(new Date().toISOString().split("T")[0]);
+  const [dataLanc, setDataLanc] = useState(() => dataIsoCooperativa());
   const [origem, setOrigem] = useState<string>("credito_avulso");
   const [cadastroOrigemOpen, setCadastroOrigemOpen] = useState(false);
   const [novaOrigemNome, setNovaOrigemNome] = useState("");
   const [publicando, setPublicando] = useState(false);
+  const publicandoRef = useRef(false);
+  const publicacaoPendenteRef = useRef<{ alteracaoLocal?: string } | null>(null);
+  const novoLancamentoId = useRef<string | null>(null);
+  const [feedbackCaixa, setFeedbackCaixa] = useState("");
   const [editing, setEditing] = useState<LivroCaixaLancamento | null>(null);
+  const [exclusao, setExclusao] = useState<LivroCaixaLancamento | null>(null);
   const [buscaSequencia, setBuscaSequencia] = useState("");
+  const lancamentoParaExibir = useRef<string | null>(null);
   const [destaqueSeqId, setDestaqueSeqId] = useState<string | null>(null);
-  const hojeIso = new Date().toISOString().split("T")[0];
+  const hojeIso = dataIsoCooperativa();
   const inicioMesIso = `${hojeIso.slice(0, 8)}01`;
   const [modoVisualizacao, setModoVisualizacao] = useState<"mes" | "periodo">("periodo");
   const [paginaPlanilha, setPaginaPlanilha] = useState(1);
   const periodoInicializadoRef = useRef(false);
   const [filtroDe, setFiltroDe] = useState(inicioMesIso);
-  const [filtroAte, setFiltroAte] = useState(hojeIso);
+  const [filtroAteManual, setFiltroAte] = useState<string | null>(null);
+  const [saldoBancoTexto, setSaldoBancoTexto] = useState("");
   const [relatorioModo, setRelatorioModo] = useState<LivroCaixaRelatorioPlanilhaOpts["modo"]>("periodo");
   const [dataRelatorio, setDataRelatorio] = useState(hojeIso);
   const [relatorioDe, setRelatorioDe] = useState(inicioMesIso);
@@ -132,7 +144,7 @@ export default function LivroCaixaPage() {
     setTipo("credito");
     setValor("");
     setHistorico("");
-    setDataLanc(new Date().toISOString().split("T")[0]);
+    setDataLanc(dataIsoCooperativa());
     setOrigem("credito_avulso");
     setEditing(null);
   };
@@ -144,17 +156,15 @@ export default function LivroCaixaPage() {
     return { origem: origem as LivroCaixaOrigem };
   };
 
-  const pastaDoFormulario = (): LivroCaixaPastaKey => {
-    const orig = resolverOrigemForm();
-    return orig.origemCadastroId ? `cad:${orig.origemCadastroId}` : `sys:${orig.origem}`;
-  };
-
   const openNovo = () => {
     resetForm();
+    setFeedbackCaixa("");
+    novoLancamentoId.current = generateId("lc");
     setModalOpen(true);
   };
 
   const openEditar = (l: LivroCaixaLancamento) => {
+    setFeedbackCaixa("");
     setEditing(l);
     setTipo(l.tipo);
     setValor(String(l.valor));
@@ -181,9 +191,22 @@ export default function LivroCaixaPage() {
     return next;
   }, [data, coopId, tabActive]);
 
+  const fimPeriodoPadrao = useMemo(() => {
+    if (!dataCaixa || !coopId) return hojeIso;
+    return lancamentosLivroCaixa(dataCaixa, coopId).reduce(
+      (fim, lancamento) => lancamento.data > fim ? lancamento.data : fim,
+      hojeIso
+    );
+  }, [dataCaixa, coopId, hojeIso]);
+  const filtroAte = filtroAteManual ?? fimPeriodoPadrao;
+
   useEffect(() => {
     if (!dataCaixa || !coopId || periodoInicializadoRef.current) return;
-    setFiltroDe(dataInicioMovimentoLivroCaixa(dataCaixa, coopId));
+    // A primeira renderização pode ocorrer antes do pull dos pagamentos/caixa.
+    // Só fixa o período quando há histórico; senão novembro vazio fica preso na tela.
+    const inicio = inicioPeriodoLivroCaixaComHistorico(dataCaixa, coopId);
+    if (!inicio) return;
+    setFiltroDe(inicio);
     periodoInicializadoRef.current = true;
   }, [dataCaixa, coopId]);
 
@@ -214,6 +237,20 @@ export default function LivroCaixaPage() {
     () => calcularResumoOperacionalLivroCaixa(lancamentosVisao),
     [lancamentosVisao]
   );
+  const inicioCaixa = modoVisualizacao === "mes" ? `${mes}-01` : filtroDe;
+  const fimCaixa = modoVisualizacao === "mes" ? `${mes}-31` : filtroAte;
+  const resumoLiquido = useMemo(() => {
+    if (!dataCaixa || !coopId) return calcularResumoLiquidoLivroCaixa([], [], inicioCaixa, fimCaixa);
+    return calcularResumoLiquidoLivroCaixa(
+      dataCaixa.pagamentosCooperado, lancamentosLivroCaixa(dataCaixa, coopId), inicioCaixa, fimCaixa
+    );
+  }, [dataCaixa, coopId, inicioCaixa, fimCaixa]);
+  const saldoBancoNormalizado = saldoBancoTexto.trim();
+  const saldoBanco = /^-?(?:\d+(?:[.,]\d{1,2})?|\d{1,3}(?:\.\d{3})+,\d{1,2})$/.test(saldoBancoNormalizado)
+    ? Number(saldoBancoNormalizado.includes(",") ? saldoBancoNormalizado.replace(/\./g, "").replace(",", ".") : saldoBancoNormalizado)
+    : NaN;
+  const temSaldoBanco = Number.isSafeInteger(Math.round(saldoBanco * 100));
+  const diferencaBanco = (Math.round(resumoLiquido.saldo * 100) - Math.round(saldoBanco * 100)) / 100;
 
   const resumoPorCooperado = useMemo(() => {
     if (!dataCaixa || !coopId) return [];
@@ -241,6 +278,8 @@ export default function LivroCaixaPage() {
     [dataCaixa, coopId, lancamentosVisao]
   );
   const pastaAtiva = abaLivro !== "livro" && abaLivro !== "resumo-cooperado" ? abaLivro : null;
+  const pastaAceitaLancamentoManual = pastaAtiva?.startsWith("cad:") ||
+    ORIGENS_LANCAMENTO_MANUAL.some((origem) => pastaAtiva === `sys:${origem}`);
   const origensCadastro = useMemo(
     () => (dataCaixa && coopId ? listarOrigensCadastroCooperativa(dataCaixa, coopId) : []),
     [dataCaixa, coopId]
@@ -253,6 +292,15 @@ export default function LivroCaixaPage() {
     () => buildPlanilhaLinhas(lancamentosPasta, 0),
     [lancamentosPasta]
   );
+
+  useEffect(() => {
+    const id = lancamentoParaExibir.current;
+    if (!id) return;
+    const index = planilhaPasta.findIndex(({ lancamento }) => lancamento.id === id);
+    if (index < 0) return;
+    lancamentoParaExibir.current = null;
+    setPaginaPlanilha(Math.floor(index / LIVRO_CAIXA_LINHAS_POR_PAGINA) + 1);
+  }, [planilhaPasta]);
 
   const saldoFinalMes = useMemo(() => {
     if (planilhaLinhas.length) return saldoCorridoFinalPlanilha(planilhaLinhas, saldoInicialVisao);
@@ -290,11 +338,20 @@ export default function LivroCaixaPage() {
   const canDeleteLancamento = check("livro_caixa", "delete");
 
   const salvarLancamento = () => {
-    const v = parseFloat(valor.replace(",", "."));
-    if (!Number.isFinite(v) || v <= 0 || !historico.trim()) return;
+    if (editing ? !canEditLancamento : !canEdit) return;
+    const texto = valor.trim();
+    const formatoValido = /^\d+(?:[.,]\d{1,2})?$/.test(texto) || /^\d{1,3}(?:\.\d{3})+,\d{1,2}$/.test(texto);
+    const v = Number(texto.includes(",") ? texto.replace(/\./g, "").replace(",", ".") : texto);
+    if (!formatoValido || !Number.isSafeInteger(Math.round(v * 100)) || v <= 0 || !historico.trim() || !dataLanc) {
+      setFeedbackCaixa("Informe um valor válido, a data e o histórico.");
+      return;
+    }
 
-    if (editing) {
-      updateData((d) => {
+    const id = editing?.id ?? novoLancamentoId.current;
+    if (!id) return;
+    let alterado = false;
+    const saved = updateDataSafe((d) => {
+      if (editing) {
         const orig = resolverOrigemForm();
         const next = atualizarLancamentoManual(d, coopId, editing.id, {
           tipo,
@@ -305,6 +362,7 @@ export default function LivroCaixaPage() {
           origemCadastroId: orig.origemCadastroId,
         });
         if (next === d) return d;
+        alterado = true;
         return addAuditEntry(next, {
           entityType: "financeiro",
           entityId: editing.id,
@@ -313,37 +371,52 @@ export default function LivroCaixaPage() {
           userName: permUser.name,
           changes: `Livro caixa · ${tipo} ${formatCurrency(v)} · ${historico.trim().slice(0, 80)}`,
         });
-      });
-    } else {
-      updateData((d) => {
+      } else {
         const orig = resolverOrigemForm();
         const next = criarLancamentoManual(d, coopId, tipo, v, historico, {
+          id,
           data: dataLanc,
           origem: orig.origem,
           origemCadastroId: orig.origemCadastroId,
           responsavel: permUser.name,
         });
+        if (next === d) return d;
+        alterado = true;
         return addAuditEntry(next, {
           entityType: "financeiro",
-          entityId: coopId,
+          entityId: id,
           action: "criar",
           userId: permUser.id,
           userName: permUser.name,
           changes: `Livro caixa · ${tipo} ${formatCurrency(v)}`,
         });
-      });
+      }
+    });
+    const salvo = saved.ok && alterado ? saved.data.livroCaixa?.find((l) => l.id === id) : undefined;
+    if (!salvo) {
+      setFeedbackCaixa(saved.ok ? "Este lançamento já foi registrado ou não está disponível para edição." : saved.error);
+      return;
     }
 
-    setAbaLivro(pastaDoFormulario());
+    novoLancamentoId.current = null;
+    lancamentoParaExibir.current = salvo.id;
+    setDestaqueSeqId(salvo.id);
+    setAbaLivro(pastaKeyDeLancamento(salvo));
+    if (modoVisualizacao === "mes") {
+      setMes(salvo.mesReferencia);
+    } else {
+      if (salvo.data < filtroDe) setFiltroDe(salvo.data);
+      if (salvo.data > filtroAte) setFiltroAte(salvo.data);
+    }
     setModalOpen(false);
     resetForm();
     flushStaffGestaoLastGoodNow(getDataOperationalTruth());
-    void publicar({ force: true });
+    void publicar({ alteracaoLocal: "Lançamento salvo neste aparelho." });
   };
 
   const salvarNovaOrigem = () => {
     const nome = novaOrigemNome.trim();
-    if (!nome || !canEdit) return;
+    if (!nome || !canEdit || publicandoRef.current) return;
     const existente = origensCadastro.find((o) => o.nome.toLowerCase() === nome.toLowerCase());
     if (existente) {
       setOrigem(`cad:${existente.id}`);
@@ -370,21 +443,27 @@ export default function LivroCaixaPage() {
     setNovaOrigemNome("");
     setCadastroOrigemOpen(false);
     flushStaffGestaoLastGoodNow(getDataOperationalTruth());
-    void publicar({ force: true });
+    void publicar({ alteracaoLocal: "Origem cadastrada neste aparelho." });
   };
 
   const excluirLancamento = (l: LivroCaixaLancamento) => {
     if (!canDeleteLancamento || !podeExcluirLancamentoLivroCaixa(l)) return;
-    if (
-      !confirm(
-        `Apagar este lançamento avulso?\n\n${l.historico}\n${formatCurrency(l.valor)}\n\nMovimentos automáticos (PIX, pagamentos, retenções) não podem ser apagados aqui.`
-      )
-    ) {
+    setFeedbackCaixa("");
+    setExclusao(l);
+  };
+
+  const confirmarExclusao = () => {
+    const l = exclusao;
+    if (!l || !canDeleteLancamento || !podeExcluirLancamentoLivroCaixa(l)) return;
+    if (publicandoRef.current) {
+      setFeedbackCaixa("Aguarde a sincronização terminar e tente excluir novamente.");
       return;
     }
-    updateData((d) => {
-      const next = excluirLancamentoLivroCaixa(d, coopId, l.id);
+    let excluido = false;
+    const saved = updateDataSafe((d) => {
+      const next = excluirLancamentoLivroCaixa(d, coopId, l.id, l);
       if (next === d) return d;
+      excluido = true;
       return addAuditEntry(next, {
         entityType: "financeiro",
         entityId: l.id,
@@ -394,8 +473,13 @@ export default function LivroCaixaPage() {
         changes: `Livro caixa removido · ${l.historico.slice(0, 80)}`,
       });
     });
+    if (!saved.ok || !excluido) {
+      setFeedbackCaixa(saved.ok ? "O lançamento não está mais disponível para exclusão." : saved.error);
+      return;
+    }
+    setExclusao(null);
     flushStaffGestaoLastGoodNow(getDataOperationalTruth());
-    void publicar({ force: true });
+    void publicar({ alteracaoLocal: "Lançamento excluído neste aparelho." });
   };
 
   const irParaSequencia = () => {
@@ -474,8 +558,28 @@ export default function LivroCaixaPage() {
   };
 
   const imprimirRelatorio = () => {
-    const html = gerarRelatorioLivroCaixaPlanilhaHtml(data, coopId, coopNome, relatorioOptsAtual());
+    if (!dataCaixa) return;
+    const opts = pastaAtiva ? {
+      ...relatorioOptsAtual(),
+      modo: modoVisualizacao,
+      mesReferencia: mes,
+      dataDe: filtroDe,
+      dataAte: filtroAte,
+      somenteMesEmAberto: false,
+    } : relatorioOptsAtual();
+    const html = gerarRelatorioLivroCaixaPlanilhaHtml(dataCaixa, coopId, coopNome, opts);
     imprimirDocumentoHtml(html);
+  };
+
+  const imprimirVolumeCompleto = () => {
+    if (!dataCaixa || !coopId) return;
+    const janela = window.open("", "_blank");
+    if (!janela) {
+      setFeedbackCaixa("Permita a abertura de uma nova janela para imprimir o volume completo.");
+      return;
+    }
+    janela.document.write(gerarVolumeLivroCaixaHtml(dataCaixa, coopId, coopNome));
+    janela.document.close();
   };
 
   const exportarPacoteContabil = async () => {
@@ -553,18 +657,29 @@ export default function LivroCaixaPage() {
     });
   };
 
-  const publicar = async (opts?: { force?: boolean }) => {
+  const publicar = async (opts: { alteracaoLocal?: string } = {}) => {
+    publicacaoPendenteRef.current = opts;
+    setFeedbackCaixa(opts.alteracaoLocal ? `${opts.alteracaoLocal} Sincronizando…` : "Sincronizando Livro Caixa…");
+    if (publicandoRef.current) return;
+    publicandoRef.current = true;
     setPublicando(true);
     try {
-      const d = getDataOperationalTruth();
-      const cnpj = await resolveCooperativaCnpj(d, coopId, permUser);
-      if (cnpj) {
-        await pushOperacionalToCloud(cnpj, d, coopId, {
-          authoritative: true,
-          forceOperacionalPush: opts?.force === true,
-        });
+      while (publicacaoPendenteRef.current) {
+        const pendente = publicacaoPendenteRef.current;
+        publicacaoPendenteRef.current = null;
+        try {
+          const cnpj = await resolveCooperativaCnpj(getDataOperationalTruth(), coopId, permUser);
+          if (!cnpj) throw new Error("Não foi possível identificar a cooperativa.");
+          await pushLivroCaixaToCloud(cnpj, coopId);
+          if (!publicacaoPendenteRef.current) setFeedbackCaixa("Livro Caixa sincronizado.");
+        } catch (error) {
+          if (publicacaoPendenteRef.current) continue;
+          const detalhe = error instanceof Error ? error.message : "Falha de conexão.";
+          setFeedbackCaixa(`${pendente.alteracaoLocal ? pendente.alteracaoLocal + " " : ""}A nuvem não confirmou a atualização. Use Sincronizar. ${detalhe}`);
+        }
       }
     } finally {
+      publicandoRef.current = false;
       setPublicando(false);
     }
   };
@@ -581,7 +696,7 @@ export default function LivroCaixaPage() {
         action={
           canEdit && (
             <div className="flex gap-2">
-              <Button variant="secondary" onClick={() => void publicar({ force: true })} disabled={publicando}>
+              <Button variant="secondary" onClick={() => void publicar()} disabled={publicando}>
                 <Send size={16} /> {publicando ? "Enviando…" : "Sincronizar"}
               </Button>
               <Button onClick={openNovo}>
@@ -591,6 +706,7 @@ export default function LivroCaixaPage() {
           )
         }
       />
+      {feedbackCaixa && !modalOpen && <p role="status" className="rounded-lg border bg-white px-4 py-3 text-sm">{feedbackCaixa}</p>}
 
       <Card title="Período da visão">
         <div className="flex flex-col sm:flex-row sm:items-end gap-4">
@@ -615,40 +731,69 @@ export default function LivroCaixaPage() {
           ) : (
             <div className="grid grid-cols-2 gap-3 flex-1 max-w-md">
               <FormField label="Início">
-                <Input type="date" value={filtroDe} onChange={(e) => setFiltroDe(e.target.value)} />
+                <Input type="date" value={filtroDe} onChange={(e) => { periodoInicializadoRef.current = true; setFiltroDe(e.target.value); }} />
               </FormField>
               <FormField label="Fim">
-                <Input type="date" value={filtroAte} onChange={(e) => setFiltroAte(e.target.value)} />
+                <Input type="date" value={filtroAte} onChange={(e) => { periodoInicializadoRef.current = true; setFiltroAte(e.target.value); }} />
               </FormField>
             </div>
           )}
         </div>
         <p className="text-xs text-gray-500 mt-3">
-          Os três totais acima somam todo o livro caixa no período escolhido (automáticos e avulsos). Saldo = créditos
-          − débitos. O detalhe por cooperado fica na aba Resumo por cooperado.
+          O resumo de caixa usa a data do movimento e o valor líquido dos pagamentos. Brutos e retenções aparecem no detalhamento contábil.
         </p>
       </Card>
 
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <div className="rounded-2xl border border-green-200 bg-green-50/90 p-5 shadow-sm">
           <TrendingUp size={22} className="text-green-700 mb-2" />
-          <p className="text-sm text-green-800 font-medium">Créditos (total do período)</p>
-          <p className="text-3xl font-bold text-green-900 mt-1">{formatCurrency(resumoOperacional.totalCreditos)}</p>
+          <p className="text-sm text-green-800 font-medium">Entradas de caixa no período</p>
+          <p className="text-3xl font-bold text-green-900 mt-1">{formatCurrency(resumoLiquido.totalCreditos)}</p>
         </div>
         <div className="rounded-2xl border border-red-200 bg-red-50/90 p-5 shadow-sm">
           <TrendingDown size={22} className="text-red-700 mb-2" />
-          <p className="text-sm text-red-800 font-medium">Débitos (total do período)</p>
-          <p className="text-3xl font-bold text-red-900 mt-1">{formatCurrency(resumoOperacional.totalDebitos)}</p>
+          <p className="text-sm text-red-800 font-medium">Saídas de caixa no período</p>
+          <p className="text-3xl font-bold text-red-900 mt-1">{formatCurrency(resumoLiquido.totalDebitos)}</p>
         </div>
         <div className="rounded-2xl bg-gradient-to-br from-slate-700 to-slate-900 text-white p-5 shadow-lg">
           <Wallet size={24} className="opacity-90 mb-2" />
-          <p className="text-slate-200 text-sm">Saldo (créditos − débitos)</p>
-          <p className="text-3xl font-bold mt-1">{formatCurrency(resumoOperacional.saldo)}</p>
+          <p className="text-slate-200 text-sm">Saldo líquido do Livro Caixa</p>
+          <p className="text-3xl font-bold mt-1">{formatCurrency(resumoLiquido.saldo)}</p>
           <p className="text-xs text-slate-300 mt-2">
-            Saldo corrido na planilha (com saldo anterior): {formatCurrency(saldoFinalMes)}
+            Saldo acumulado até o fim do período, incluindo o saldo anterior.
           </p>
         </div>
       </div>
+
+      <Card title="Comparar com o Sicredi">
+        <FormField label="Saldo do extrato no fim do período (R$)">
+          <Input inputMode="decimal" value={saldoBancoTexto} onChange={(e) => setSaldoBancoTexto(e.target.value)} placeholder="0,00" className="max-w-xs" />
+        </FormField>
+        {temSaldoBanco && (
+          <p className="mt-2 text-sm" role="status">
+            {diferencaBanco === 0
+              ? "O saldo líquido confere com o saldo informado."
+              : `Diferença a conciliar: ${formatCurrency(Math.abs(diferencaBanco))} ${diferencaBanco > 0 ? "acima" : "abaixo"} do saldo informado.`}
+          </p>
+        )}
+        {resumoLiquido.pagamentosSemLiquido > 0 && (
+          <p className="mt-2 text-sm text-amber-800">
+            Há {resumoLiquido.pagamentosSemLiquido} pagamento(s) sem valor líquido vinculado. O resumo usa o débito registrado para esses movimentos.
+          </p>
+        )}
+      </Card>
+
+      <details className="rounded-lg border bg-white px-4 py-3 text-sm">
+        <summary className="cursor-pointer font-semibold">Detalhamento contábil do período</summary>
+        <div className="mt-2 space-y-1">
+          <p>Créditos contábeis {formatCurrency(resumoOperacional.totalCreditos)}</p>
+          <p>Débitos contábeis {formatCurrency(resumoOperacional.totalDebitos)}</p>
+          <p>Saldo contábil acumulado {formatCurrency(saldoFinalMes)}</p>
+          {modoVisualizacao === "periodo" && (
+            <p>Diferença entre o saldo contábil e o líquido {formatCurrency(saldoFinalMes - resumoLiquido.saldo)}</p>
+          )}
+        </div>
+      </details>
 
       <div className="flex flex-wrap gap-2 border-b border-gray-200" role="tablist" aria-label="Seções do livro caixa">
         <button
@@ -715,16 +860,21 @@ export default function LivroCaixaPage() {
           </p>
           <div className="flex flex-wrap gap-2 mb-4">
             <Button type="button" variant="secondary" onClick={imprimirRelatorio}>
-              <FileText size={16} /> Emitir relatório desta origem
+              <FileText size={16} /> Imprimir esta pasta
             </Button>
-            {canEdit && (
+            {canEdit && pastaAceitaLancamentoManual && (
               <Button
                 type="button"
                 onClick={() => {
                   if (!pastaAtiva) return;
-                  resetForm();
+                  openNovo();
+                  if (pastaAtiva === "sys:debito_avulso") setTipo("debito");
                   if (pastaAtiva.startsWith("cad:")) setOrigem(pastaAtiva);
-                  else setOrigem(pastaAtiva.slice(4));
+                  else {
+                    const origemPasta = pastaAtiva.slice(4);
+                    setOrigem(origemPasta);
+                    if (origemPasta === "debito_avulso") setTipo("debito");
+                  }
                   setModalOpen(true);
                 }}
               >
@@ -888,6 +1038,9 @@ export default function LivroCaixaPage() {
               Incluir valores em aberto (a pagar cooperados, todos os meses)
             </label>
             <div className="flex flex-wrap gap-2">
+              <Button type="button" onClick={imprimirVolumeCompleto}>
+                <FileText size={16} /> Imprimir volume completo
+              </Button>
               <Button type="button" variant="secondary" onClick={imprimirRelatorio}>
                 <FileText size={16} /> Gerar PDF / imprimir
               </Button>
@@ -972,6 +1125,22 @@ export default function LivroCaixaPage() {
       </>
       )}
 
+      <Modal open={!!exclusao} onClose={() => setExclusao(null)} title="Excluir lançamento">
+        {exclusao && (
+          <div className="space-y-4">
+            <p className="text-sm text-gray-700">{exclusao.historico}</p>
+            <p className="text-lg font-bold">{formatCurrency(exclusao.valor)}</p>
+            <p className="text-sm text-gray-600">Confirme a exclusão deste lançamento do livro e da pasta correspondente.</p>
+            {publicando && <p role="status" className="text-sm text-amber-700">Aguardando a sincronização atual terminar.</p>}
+            {feedbackCaixa && <p role="status" className="text-sm text-gray-700">{feedbackCaixa}</p>}
+            <div className="flex justify-end gap-2">
+              <Button variant="secondary" onClick={() => setExclusao(null)}>Cancelar</Button>
+              <Button variant="danger" disabled={publicando} onClick={confirmarExclusao}>Excluir lançamento</Button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
       <Modal
         open={modalOpen}
         onClose={() => {
@@ -981,6 +1150,7 @@ export default function LivroCaixaPage() {
         title={editing ? `Editar lançamento · nº ${formatNumeroSequenciaExibicao(editing.numeroSequencia)}` : "Novo lançamento"}
         size="md"
       >
+        {feedbackCaixa && <p role="status" className="mb-4 text-sm text-red-700">{feedbackCaixa}</p>}
         <div className="space-y-4">
           <FormField label="Tipo">
             <Select
@@ -988,7 +1158,7 @@ export default function LivroCaixaPage() {
               onChange={(e) => {
                 const t = e.target.value as LivroCaixaTipo;
                 setTipo(t);
-                if (origem.startsWith("cad:")) return;
+                if (origem.startsWith("cad:") || origem === "prestacao_contas" || origem === "outro") return;
                 setOrigem(t === "credito" ? "credito_avulso" : "debito_avulso");
               }}
             >

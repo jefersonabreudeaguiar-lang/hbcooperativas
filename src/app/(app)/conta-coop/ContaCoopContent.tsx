@@ -1,5 +1,6 @@
 "use client";
 
+import { termoAdesaoMercadoHtml } from "@/utils/termoAdesaoMercadoHtml";
 import dynamic from "next/dynamic";
 import { useCallback, useEffect, useMemo, useRef, useState, startTransition, useDeferredValue } from "react";
 import { useSearchParams } from "next/navigation";
@@ -100,13 +101,6 @@ const ContaCoopLiquidacaoPanel = dynamic(
   () =>
     import("@/components/hb-credit/ContaCoopLiquidacaoPanel").then((m) => ({
       default: m.ContaCoopLiquidacaoPanel,
-    })),
-  { loading: panelFallback, ssr: false }
-);
-const ContaCoopFiscalNotesConferenciaPanel = dynamic(
-  () =>
-    import("@/components/hb-credit/ContaCoopFiscalNotesConferenciaPanel").then((m) => ({
-      default: m.ContaCoopFiscalNotesConferenciaPanel,
     })),
   { loading: panelFallback, ssr: false }
 );
@@ -239,7 +233,7 @@ function mergeCreditosBaseMaps(
   return next;
 }
 
-type Tab = "painel" | "limites" | "mercados" | "descontos" | "conferir_nf" | "liquidar" | "estornos";
+type Tab = "painel" | "limites" | "mercados" | "descontos" | "liquidar" | "estornos";
 
 export default function ContaCoopPage() {
   return (
@@ -253,6 +247,61 @@ export default function ContaCoopPage() {
   );
 }
 
+
+function TermoAdesaoMercado({ cnpj, nome, userId }: { cnpj: string; nome: string; userId: string }) {
+  const noticeKey = `hb.credit.termo-mercado.v1:${cnpj}:${userId}`;
+  const [showNotice, setShowNotice] = useState(false);
+
+  useEffect(() => {
+    try {
+      setShowNotice(localStorage.getItem(noticeKey) !== "1");
+    } catch {
+      setShowNotice(false);
+    }
+  }, [noticeKey]);
+
+  function dismissNotice() {
+    setShowNotice(false);
+    try {
+      localStorage.setItem(noticeKey, "1");
+    } catch {
+      // The download remains available when browser storage is unavailable.
+    }
+  }
+
+  function downloadTermo() {
+    const blob = new Blob([termoAdesaoMercadoHtml({ nome, cnpj })], { type: "text/html;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `termo-adesao-hb-creditos-${cnpj}.html`;
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
+    dismissNotice();
+  }
+
+  return (
+    <Card className="space-y-2 !p-4">
+      <h3 className="font-semibold text-gray-900">Termo de adesão do mercado parceiro</h3>
+      {showNotice && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-gray-600">
+          <p>Baixe o termo para imprimir ou enviar ao mercado parceiro.</p>
+          <button type="button" onClick={dismissNotice} className="underline underline-offset-2">
+            Entendi
+          </button>
+        </div>
+      )}
+      <button
+        type="button"
+        onClick={downloadTermo}
+        className="inline-flex min-h-10 items-center font-medium text-emerald-800 underline underline-offset-2"
+      >
+        Baixar termo de adesão
+      </button>
+    </Card>
+  );
+}
+
 function ContaCoopContent() {
   const tabActive = useCooperadoTabPanelActive("/conta-coop");
   const { user } = usePermissions();
@@ -260,7 +309,6 @@ function ContaCoopContent() {
   const initialTab = searchParams.get("tab");
   const [tab, setTab] = useState<Tab>(() => {
     if (
-      initialTab === "conferir_nf" ||
       initialTab === "liquidar" ||
       initialTab === "estornos" ||
       initialTab === "limites" ||
@@ -276,6 +324,7 @@ function ContaCoopContent() {
     startTransition(() => setTab(next));
   }, []);
   const [loading, setLoading] = useState(true);
+  const [recebiveisConferidos, setRecebiveisConferidos] = useState(false);
   const [dashboardRefreshing, setDashboardRefreshing] = useState(false);
   const [limitesRefreshing, setLimitesRefreshing] = useState(false);
   const [limitesListaAviso, setLimitesListaAviso] = useState("");
@@ -750,11 +799,13 @@ function ContaCoopContent() {
     setLimitesPersistTick((n) => n + 1);
   }, []);
 
-  const loadParceiros = useCallback(async () => {
+  const parceirosRequestRef = useRef(false);
+  const loadParceiros = useCallback(async (background = false) => {
     if (!cnpj || cnpj.length !== 14) return;
-    setParceirosLoading(true);
+    if (parceirosRequestRef.current) return;
+    parceirosRequestRef.current = true;
+    if (!background) setParceirosLoading(true);
     setParceirosError("");
-    setParceirosLoaded(false);
     try {
       const parc = await fetchCreditParceiros(cnpj);
       setParceiros(parc);
@@ -764,6 +815,7 @@ function ContaCoopContent() {
       setParceirosError("Não foi possível carregar os mercados parceiros.");
       setParceirosLoaded(true);
     } finally {
+      parceirosRequestRef.current = false;
       setParceirosLoading(false);
     }
   }, [cnpj]);
@@ -784,6 +836,7 @@ function ContaCoopContent() {
     if (!background) setLoading(true);
     else setDashboardRefreshing(true);
     setError("");
+    setRecebiveisConferidos(false);
     const t0 = contaCoopPerfStart("POST /api/credit/dashboard");
     try {
       const coopId = user?.cooperativaId ?? "";
@@ -793,6 +846,7 @@ function ContaCoopContent() {
         isV2HbOnlyClient() ? {} : creditosBaseRef.current
       );
       setDashboard(dash);
+      setRecebiveisConferidos(Boolean(dash));
       if (dash) gravarHbCreditDashboardPersistido(cnpj, dash);
       setLoading(false);
 
@@ -915,12 +969,20 @@ function ContaCoopContent() {
     void reloadRef.current({ background });
   }, [cnpj, tabActive]);
 
-  const parceirosTabs: Tab[] = ["mercados", "conferir_nf", "liquidar", "estornos"];
   useEffect(() => {
-    if (!tabActive || !cnpj || !parceirosTabs.includes(tab)) return;
-    if (parceirosLoaded && !parceirosLoading) return;
-    void loadParceiros();
-  }, [tab, cnpj, loadParceiros, parceirosLoaded, parceirosLoading]);
+    if (!tabActive || !cnpj || !["mercados", "liquidar", "estornos"].includes(tab)) return;
+    const initial = window.setTimeout(() => void loadParceiros(), 0);
+    const refresh = () => { if (document.visibilityState === "visible") void loadParceiros(true); };
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    const timer = window.setInterval(refresh, 60_000);
+    return () => {
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+      window.clearInterval(timer);
+      window.clearTimeout(initial);
+    };
+  }, [tab, cnpj, loadParceiros, tabActive]);
 
   useEffect(() => {
     if (!tabActive || !cnpj) return;
@@ -1286,16 +1348,17 @@ function ContaCoopContent() {
     }
   };
 
-  const cooperativaNome =
+  const cooperativaDoTermo =
     useAppDataSelectorWhenActive(
       tabActive,
       (data) => {
-        if (!user) return "Cooperativa";
+        if (!user) return null;
         const coopId = getUserCooperativaId(user, data);
-        return data.cooperativas.find((c) => c.id === coopId)?.nome ?? "Cooperativa";
+        return data.cooperativas.find((c) => c.id === coopId) ?? null;
       },
       [user?.id, user?.cooperativaId]
-    ) ?? "Cooperativa";
+    );
+  const cooperativaNome = cooperativaDoTermo?.nome ?? "Cooperativa";
 
   const statusMercadoLabel = (status: string) => {
     if (status === "ativo") return "Ativo";
@@ -1345,7 +1408,6 @@ function ContaCoopContent() {
           { id: "limites", label: "Limites" },
           { id: "mercados", label: "Mercados" },
           { id: "descontos", label: "Descontos" },
-          { id: "conferir_nf", label: "Conferir NFs" },
           { id: "liquidar", label: "Liquidar" },
           { id: "estornos", label: "Estornos" },
         ]}
@@ -1435,9 +1497,9 @@ function ContaCoopContent() {
               />
             </div>
             <StatCard
-              title="A receber mercados (aberto)"
-              value={formatCentsBRL(dashboard.lancamentosMes.recebivelMercadosAbertoCents)}
-              subtitle="Recebíveis em aberto, elegíveis ou em processamento"
+              title="A receber mercados · todos os meses"
+              value={recebiveisConferidos ? formatCentsBRL(dashboard.lancamentosMes.recebivelMercadosAbertoCents) : dashboardRefreshing ? "Consultando nuvem…" : "Saldo não consultado"}
+              subtitle="Líquido em aberto e elegível. Pagamentos em processamento são apresentados separadamente em Mercados."
               variant="default"
             />
           </div>
@@ -1868,16 +1930,6 @@ function ContaCoopContent() {
         </div>
       )}
 
-      {tab === "conferir_nf" && (
-        <div>
-          <ContaCoopFiscalNotesConferenciaPanel
-            cnpj={cnpj}
-            parceiros={parceiros}
-            cooperadoNome={cooperadoNome}
-            responsavelNome={user?.name ?? "Responsável"}
-          />
-        </div>
-      )}
 
       {tab === "liquidar" && (
         <div>
@@ -1909,6 +1961,10 @@ function ContaCoopContent() {
 
       {tab === "mercados" && (
         <div className="space-y-4">
+          {user?.id && cooperativaDoTermo?.nome.trim() && cnpj.length === 14 &&
+            normalizeCnpj(cooperativaDoTermo.cnpj) === cnpj && (
+              <TermoAdesaoMercado cnpj={cnpj} nome={cooperativaDoTermo.nome} userId={user.id} />
+            )}
           {pixChangeRequests.length > 0 && (
             <Card className="space-y-3 border-amber-300 bg-amber-50/60 !p-4">
               <h3 className="font-semibold text-gray-900">Solicitações de mudança de PIX</h3>
@@ -1949,7 +2005,7 @@ function ContaCoopContent() {
           ) : (
             <>
           <Card className="border-green-200 bg-green-50/50 !p-4">
-            <h3 className="font-semibold text-gray-900">Desconto por contrato com cada mercado</h3>
+            <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-semibold text-gray-900">Saldos e contratos dos mercados</h3><Button size="sm" variant="secondary" onClick={() => void loadParceiros()} disabled={parceirosLoading}>Atualizar saldos</Button></div>
             <p className="mt-1 text-sm text-gray-600">
               Informe o percentual de desconto acordado com o mercado parceiro. O cooperado paga o valor integral da
               compra; na liquidação o mercado recebe o líquido e a diferença retorna à cooperativa (aba Descontos).
@@ -1964,6 +2020,18 @@ function ContaCoopContent() {
 
             return (
               <Card key={p.id} className="space-y-4 !p-4">
+                {p.recebiveisResumo ? <div className="rounded-xl border border-green-200 bg-green-50 p-4">
+                  <p className="text-xs text-gray-600">A receber pelo mercado · todos os meses · líquido contratual</p>
+                  <p className="text-2xl font-bold text-green-800">{formatCentsBRL(p.recebiveisResumo.aReceberCents)}</p>
+                  <div className="mt-2 grid grid-cols-2 gap-2 text-xs text-gray-700">
+                    <p>Em liquidação: {formatCentsBRL(p.recebiveisResumo.emProcessamentoCents)}</p>
+                    <p>Em revisão: {formatCentsBRL(p.recebiveisResumo.emRevisaoCents)}</p>
+                    <p>Já liquidado: {formatCentsBRL(p.recebiveisResumo.liquidadoCents)}</p>
+                    <p>Total pendente: {formatCentsBRL(p.recebiveisResumo.totalPendenteCents)}</p>
+                  </div>
+                  {p.recebiveisResumo.porMes.filter(m => m.aReceberCents > 0).map(m => <p key={m.mesReferencia} className="mt-1 text-xs text-gray-600">{formatMesReferencia(m.mesReferencia)}: {formatCentsBRL(m.aReceberCents)}</p>)}
+                  <p className="mt-2 text-xs text-gray-500">Consultado em {new Date(p.recebiveisResumo.consultadoEm).toLocaleString("pt-BR")}</p>
+                </div> : <p role="alert" className="text-sm text-amber-800">Saldo não consultado. Recarregue os mercados.</p>}
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0">
                     <p className="font-semibold text-gray-900">{p.nomeMercado}</p>

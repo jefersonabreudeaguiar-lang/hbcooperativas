@@ -1373,13 +1373,13 @@ function blocoItensCooperadoFiscal(linha: LinhaNotaFiscalCooperado): string {
     .join("");
 
   return `
-    <h2 style="font-size:0.85rem;margin:16px 0 8px">Produtos vendidos</h2>
+    <h2 style="font-size:0.85rem;margin:16px 0 8px">Resumo por item</h2>
     <table>
       <thead>
         <tr>
           <th>Produto</th>
           <th class="num">Quantidade</th>
-          <th class="num">Preço unit.</th>
+          <th class="num">Preço médio</th>
           <th class="num">Valor</th>
         </tr>
       </thead>

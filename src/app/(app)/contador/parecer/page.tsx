@@ -47,7 +47,7 @@ export default function ContadorParecerPage() {
   const [salvo, setSalvo] = useState(false);
   const [modalEmissao, setModalEmissao] = useState<"pdf" | "print" | null>(null);
 
-  const meses = useMemo(() => (data ? listMesesConciliacao(data) : [mes]), [data, mes]);
+  const meses = useMemo(() => (data ? listMesesConciliacao(data, coopId ?? undefined) : [mes]), [data, mes, coopId]);
   const parecer = useMemo(() => {
     if (!data || !coopId) return undefined;
     return getParecerContabilMes(data, coopId, mes);
@@ -55,7 +55,7 @@ export default function ContadorParecerPage() {
 
   if (!data || !user || !coopId) return null;
 
-  const podeEditar = check("contador", "export") || user.role === "contador";
+  const podeEditar = check("contador", "edit");
 
   const carregarParecer = () => {
     if (parecer) {
@@ -80,7 +80,7 @@ export default function ContadorParecerPage() {
   };
 
   const salvar = (comAssinatura = false) => {
-    if (!texto.trim()) return;
+    if (!podeEditar || !texto.trim()) return;
     updateData((d) =>
       salvarParecerContabil(
         d,

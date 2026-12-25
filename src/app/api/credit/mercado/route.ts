@@ -1,3 +1,4 @@
+import { getMarketReceivableSnapshot } from "@/lib/supabase/hbCreditMarketReceivableSnapshot";
 import { NextResponse } from "next/server";
 import {
   acceptPartnerTerms,
@@ -5,7 +6,6 @@ import {
   getParceiroByUserId,
   hasPartnerFinancialPin,
   listIntentsParceiro,
-  listRecebiveisParceiro,
   listSettlementsForPartner,
   partnerNeedsTermsAcceptance,
   requestPartnerFinancialPinReset,
@@ -13,7 +13,6 @@ import {
   hasPendingPartnerPinResetRequest,
   updatePartnerPix,
 } from "@/lib/supabase/contaCoopStorage";
-import { countPartnerFiscalPending } from "@/lib/supabase/hbCreditFiscalNotesStorage";
 import { promoverRecebiveisParceiroSemNf } from "@/lib/supabase/hbCreditReceivableStorage";
 import { isHbCreditMercadoNfDispensada } from "@/lib/hb-credit/hbCreditMercadoNfPolicy";
 import { getSettlementComprovanteSignedUrl } from "@/lib/supabase/hbCreditSettlementStorage";
@@ -25,7 +24,6 @@ import {
 import type { ContaCoopSettlement } from "@/modules/hb-credit/types";
 import { requireCreditApi } from "@/lib/security/creditGuard";
 import { FINANCIAL_PIN_MIN_LENGTH } from "@/modules/hb-credit/config";
-import { getCurrentMesReferencia } from "@/utils/format";
 
 export async function GET(request: Request) {
   const gate = await requireCreditApi(request);
@@ -35,68 +33,62 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: "Acesso restrito ao mercado." }, { status: 403 });
   }
 
-  const parceiro = gate.ctx.session
-    ? await getParceiroByUserId(gate.ctx.supabase, gate.ctx.session.sub)
-    : null;
-
-  if (!parceiro) {
-    return NextResponse.json({ error: "Mercado não vinculado." }, { status: 404 });
-  }
-
-  if (isHbCreditMercadoNfDispensada()) {
-    await promoverRecebiveisParceiroSemNf(gate.ctx.supabase, parceiro.id);
-  }
-
-  const intents = await listIntentsParceiro(gate.ctx.supabase, parceiro.id);
-  const recebiveis = await listRecebiveisParceiro(gate.ctx.supabase, parceiro.id);
-  const settlementsRaw = await listSettlementsForPartner(gate.ctx.supabase, parceiro.id);
-  const settlements: ContaCoopSettlement[] = await Promise.all(
-    settlementsRaw.map(async (s) => {
-      if (!s.comprovanteStoragePath) return s;
-      const comprovanteUrl = await getSettlementComprovanteSignedUrl(
-        gate.ctx.supabase,
-        s.comprovanteStoragePath
-      );
-      return { ...s, comprovanteUrl };
-    })
-  );
-  const hasPin = await hasPartnerFinancialPin(gate.ctx.supabase, parceiro.id);
-  const pinLocked = Boolean(
-    parceiro.pinLockedUntil && new Date(parceiro.pinLockedUntil).getTime() > Date.now()
-  );
-  const mesReferencia = getCurrentMesReferencia();
-  let fiscalPendentes = 0;
   try {
-    fiscalPendentes = await countPartnerFiscalPending(gate.ctx.supabase, parceiro.id, mesReferencia);
+    const parceiro = gate.ctx.session
+      ? await getParceiroByUserId(gate.ctx.supabase, gate.ctx.session.sub)
+      : null;
+
+    if (!parceiro) {
+      return NextResponse.json({ error: "Mercado não vinculado." }, { status: 404 });
+    }
+
+    if (isHbCreditMercadoNfDispensada()) {
+      await promoverRecebiveisParceiroSemNf(gate.ctx.supabase, parceiro.id);
+    }
+
+    const [intents, snapshot, settlementsRaw, hasPin, nomeCooperativa, pixChange, pinResetPending] = await Promise.all([
+      listIntentsParceiro(gate.ctx.supabase, parceiro.id),
+      getMarketReceivableSnapshot(gate.ctx.supabase, parceiro.cooperativaCnpj, parceiro.id),
+      listSettlementsForPartner(gate.ctx.supabase, parceiro.id),
+      hasPartnerFinancialPin(gate.ctx.supabase, parceiro.id),
+      getCooperativaNomeByCnpj(gate.ctx.supabase, parceiro.cooperativaCnpj),
+      getPartnerPixChangeStatus(gate.ctx.supabase, parceiro.id),
+      hasPendingPartnerPinResetRequest(gate.ctx.supabase, parceiro.cooperativaCnpj, parceiro.id),
+    ]);
+    const settlements: ContaCoopSettlement[] = await Promise.all(
+      settlementsRaw.map(async (s) => {
+        if (!s.comprovanteStoragePath) return s;
+        const comprovanteUrl = await getSettlementComprovanteSignedUrl(
+          gate.ctx.supabase,
+          s.comprovanteStoragePath
+        );
+        return { ...s, comprovanteUrl };
+      })
+    );
+
+    const pinLocked = Boolean(
+      parceiro.pinLockedUntil && new Date(parceiro.pinLockedUntil).getTime() > Date.now()
+    );
+    const cooperativaNome = nomeCooperativa ?? "Cooperativa parceira";
+    const needsTermsAcceptance = partnerNeedsTermsAcceptance(parceiro);
+
+    return NextResponse.json({
+      ok: true,
+      parceiro,
+      intents,
+      recebiveis: snapshot.recentReceivables,
+      resumoRecebiveis: snapshot.summaries[0],
+      settlements,
+      hasPin,
+      pinLocked,
+      pinResetPending,
+      cooperativaNome,
+      needsTermsAcceptance,
+      pixChange,
+    }, { headers: { "Cache-Control": "no-store" } });
   } catch {
-    fiscalPendentes = 0;
+    return NextResponse.json({ error: "Não foi possível conferir os recebíveis na nuvem. Atualize novamente." }, { status: 503 });
   }
-
-  const cooperativaNome =
-    (await getCooperativaNomeByCnpj(gate.ctx.supabase, parceiro.cooperativaCnpj)) ?? "Cooperativa parceira";
-  const needsTermsAcceptance = partnerNeedsTermsAcceptance(parceiro);
-  const pixChange = await getPartnerPixChangeStatus(gate.ctx.supabase, parceiro.id);
-  const pinResetPending = await hasPendingPartnerPinResetRequest(
-    gate.ctx.supabase,
-    parceiro.cooperativaCnpj,
-    parceiro.id
-  );
-
-  return NextResponse.json({
-    ok: true,
-    parceiro,
-    intents,
-    recebiveis,
-    settlements,
-    hasPin,
-    pinLocked,
-    pinResetPending,
-    fiscalPendentes,
-    mesReferenciaFiscal: mesReferencia,
-    cooperativaNome,
-    needsTermsAcceptance,
-    pixChange,
-  });
 }
 
 export async function PATCH(request: Request) {

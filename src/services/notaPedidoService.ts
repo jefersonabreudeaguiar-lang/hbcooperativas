@@ -1,3 +1,4 @@
+import { mergeCotaIngressoState } from "@/services/cotaIngressoMerge";
 import type {
   AppData,
   NotaPedido,
@@ -84,17 +85,23 @@ function valorBrutoItemLinha(item: NotaPedidoItem): number {
 function mesclarItemResumo(map: Map<string, ItemResumoFichaMes>, item: NotaPedidoItem) {
   if (item.quantidade <= 0) return;
   const valorLinha = valorBrutoItemLinha(item);
-  const key =
-    item.produtoInstituicaoId ||
-    `${(item.produtoNome ?? "").trim()}::${(item.unidade ?? "").trim()}`;
+  let key = JSON.stringify([
+    item.produtoInstituicaoId || (item.produtoNome ?? "").trim(),
+    item.unidade,
+    item.precoUnitario,
+  ]);
   const existente = map.get(key);
   if (existente) {
-    existente.quantidade = round2(existente.quantidade + item.quantidade);
-    existente.valorBruto = round2(existente.valorBruto + valorLinha);
-    existente.precoUnitario =
-      existente.quantidade > 0 ? round2(existente.valorBruto / existente.quantidade) : item.precoUnitario;
-  } else {
-    map.set(key, {
+    const quantidade = Number((existente.quantidade + item.quantidade).toPrecision(15));
+    const valorBruto = round2(existente.valorBruto + valorLinha);
+    if (round2(quantidade * item.precoUnitario) === valorBruto) {
+      existente.quantidade = quantidade;
+      existente.valorBruto = valorBruto;
+      return;
+    }
+    key += `:occ:${map.size}`;
+  }
+  map.set(key, {
       produtoInstituicaoId: item.produtoInstituicaoId,
       produtoNome: item.produtoNome,
       unidade: item.unidade,
@@ -102,7 +109,6 @@ function mesclarItemResumo(map: Map<string, ItemResumoFichaMes>, item: NotaPedid
       quantidade: item.quantidade,
       valorBruto: valorLinha,
     });
-  }
 }
 
 /** Soma itens de todas as entregas do cooperado no mês (ficha corrida consolidada). */
@@ -168,18 +174,7 @@ export function agregarItensFichaMeses(
     const parcial = agregarItensFichaMes(data, cooperadoId, mes, cooperativaId, opts);
     entregas += parcial.entregas;
     for (const item of parcial.itens) {
-      const key =
-        item.produtoInstituicaoId ||
-        `${(item.produtoNome ?? "").trim()}::${(item.unidade ?? "").trim()}`;
-      const existente = map.get(key);
-      if (existente) {
-        existente.quantidade = round2(existente.quantidade + item.quantidade);
-        existente.valorBruto = round2(existente.valorBruto + item.valorBruto);
-        existente.precoUnitario =
-          existente.quantidade > 0 ? round2(existente.valorBruto / existente.quantidade) : item.precoUnitario;
-      } else {
-        map.set(key, { ...item });
-      }
+      mesclarItemResumo(map, item);
     }
   }
   const itens = [...map.values()].sort((a, b) => a.produtoNome.localeCompare(b.produtoNome, "pt-BR"));
@@ -221,18 +216,7 @@ export function agregarItensNotasCooperado(
     }
 
     for (const item of itensFonte) {
-      if (item.quantidade <= 0) continue;
-      const key =
-        item.produtoInstituicaoId ||
-        `${(item.produtoNome ?? "").trim()}::${(item.unidade ?? "").trim()}`;
-      const valorLinha = valorBrutoItemLinha(item);
-      const existente = map.get(key);
-      if (existente) {
-        existente.quantidade = round2(existente.quantidade + item.quantidade);
-        existente.valorBruto = round2(existente.valorBruto + valorLinha);
-      } else {
-        map.set(key, { ...item, valorBruto: valorLinha });
-      }
+      mesclarItemResumo(map, item);
     }
   }
 
@@ -579,6 +563,7 @@ export function upsertArquivoMensal(
       descontoAvulso: patch.descontoAvulso,
       descontoAvulsoMotivo: patch.descontoAvulsoMotivo,
       cotaIngressoPaga: patch.cotaIngressoPaga,
+      cotaIngressoUpdatedAt: patch.cotaIngressoPaga !== undefined ? now : undefined,
       contaCoopDescontos: patch.contaCoopDescontos,
       contaCoopDescontosUpdatedAt: patch.contaCoopDescontosUpdatedAt,
       updatedAt: now,
@@ -599,6 +584,7 @@ export function upsertArquivoMensal(
     descontoAvulso: patch.descontoAvulso !== undefined ? patch.descontoAvulso : cur.descontoAvulso,
     descontoAvulsoMotivo: patch.descontoAvulsoMotivo !== undefined ? patch.descontoAvulsoMotivo : cur.descontoAvulsoMotivo,
     cotaIngressoPaga: patch.cotaIngressoPaga !== undefined ? patch.cotaIngressoPaga : cur.cotaIngressoPaga,
+    cotaIngressoUpdatedAt: patch.cotaIngressoPaga !== undefined ? now : cur.cotaIngressoUpdatedAt,
     contaCoopDescontos: patch.contaCoopDescontos !== undefined ? patch.contaCoopDescontos : cur.contaCoopDescontos,
     contaCoopDescontosUpdatedAt:
       patch.contaCoopDescontosUpdatedAt !== undefined
@@ -622,29 +608,8 @@ function arquivoMensalTime(a: ArquivoMensalCooperado): number {
 
 /** Mantém cota paga; só desmarca se o lado mais recente tiver false explícito
  *  E o outro lado não for true com mesmo/maior updatedAt (responsável não “volta sozinho”). */
-function mergeCotaIngressoPagaField(
-  a: ArquivoMensalCooperado,
-  b: ArquivoMensalCooperado
-): boolean | undefined {
-  const aTrue = a.cotaIngressoPaga === true;
-  const bTrue = b.cotaIngressoPaga === true;
-  const aFalse = a.cotaIngressoPaga === false;
-  const bFalse = b.cotaIngressoPaga === false;
-
-  if (aTrue && bTrue) return true;
-  if (aTrue && !bFalse) return true;
-  if (bTrue && !aFalse) return true;
-
-  // Um true e um false: só aceita false se o registro com false for estritamente mais novo.
-  if (aTrue && bFalse) {
-    return arquivoMensalTime(b) > arquivoMensalTime(a) ? false : true;
-  }
-  if (bTrue && aFalse) {
-    return arquivoMensalTime(a) > arquivoMensalTime(b) ? false : true;
-  }
-
-  if (aFalse || bFalse) return false;
-  return undefined;
+function mergeCotaIngressoPagaField(a: ArquivoMensalCooperado, b: ArquivoMensalCooperado): boolean | undefined {
+  return mergeCotaIngressoState(a, b).cotaIngressoPaga;
 }
 
 function contaCoopDescontosHbTime(arquivo: ArquivoMensalCooperado): number {
@@ -708,6 +673,7 @@ function mergeParArquivoMensal(
     descontoAvulso: newer.descontoAvulso ?? older.descontoAvulso,
     descontoAvulsoMotivo: newer.descontoAvulsoMotivo ?? older.descontoAvulsoMotivo,
     cotaIngressoPaga: mergeCotaIngressoPagaField(a, b),
+    cotaIngressoUpdatedAt: mergeCotaIngressoState(a, b).cotaIngressoUpdatedAt,
     contaCoopDescontos: mergeContaCoopDescontosField(hbLocal, hbCloud),
     contaCoopDescontosUpdatedAt:
       contaCoopDescontosHbTime(a) >= contaCoopDescontosHbTime(b)
@@ -754,6 +720,8 @@ export function overlayContaCoopDescontosLocalAposReplace(
     const key = arquivoMensalSyncKey(data, cloud);
     const local = localCoop.find((a) => arquivoMensalSyncKey(data, a) === key);
     if (!local) return cloud;
+    const cota = mergeCotaIngressoPagaField(local, cloud);
+    cloud = { ...cloud, cotaIngressoPaga: cota, cotaIngressoUpdatedAt: mergeCotaIngressoState(local, cloud).cotaIngressoUpdatedAt };
     const locaisComTx = (local.contaCoopDescontos ?? []).filter((d) => Boolean(d.hbTransactionId?.trim()));
     if (!locaisComTx.length) return cloud;
     const merged = mergeContaCoopDescontosField({ ...local, contaCoopDescontos: locaisComTx }, cloud);
@@ -772,7 +740,7 @@ export function overlayContaCoopDescontosLocalAposReplace(
     const key = arquivoMensalSyncKey(data, local);
     if (seen.has(key)) continue;
     const temTx = (local.contaCoopDescontos ?? []).some((d) => Boolean(d.hbTransactionId?.trim()));
-    if (!temTx) continue;
+    if (!temTx && local.cotaIngressoPaga === undefined) continue;
     out.push(local);
     seen.add(key);
   }
@@ -877,7 +845,9 @@ function encontrarFichaExistenteParaLancamento(
     const porFoto = candidatas.find((f) =>
       descricaoFichaCorrespondeFoto(f.descricao, opts.fotoIndex!, opts.totalFotos!)
     );
-    if (porFoto) return porFoto;
+    // Outra foto da mesma nota não é um retry desta foto. Reutilizar o ID da
+    // única ficha existente fazia a sincronização sobrescrever a foto anterior.
+    return porFoto;
   }
   const estavel = idEstavelFichaCorrida(nota.id, cooperadoId, opts);
   const porId = candidatas.find((f) => f.id === estavel);
@@ -914,12 +884,15 @@ export function buildFichaFromNota(
   }
   const cooperadoCanonico = nota.cooperadoId;
   const existente = encontrarFichaExistenteParaLancamento(data, nota, cooperadoCanonico, opts);
-  const id =
-    existente?.id ??
-    idEstavelFichaCorrida(nota.id, cooperadoCanonico, {
-      fotoIndex: opts?.fotoIndex,
-      participanteIndex: opts?.participanteIndex,
-    });
+  const idEstavel = idEstavelFichaCorrida(nota.id, cooperadoCanonico, {
+    fotoIndex: opts?.fotoIndex,
+    participanteIndex: opts?.participanteIndex,
+  });
+  let id = existente?.id ?? idEstavel;
+  if (!existente && sufixoFoto) {
+    const idsUsados = new Set(data.fichaCorrida.filter((f) => f.notaPedidoId === nota.id).map((f) => f.id));
+    for (let sufixo = 1; idsUsados.has(id); sufixo++) id = `${idEstavel}_r${sufixo}`;
+  }
   const createdAt = existente?.createdAt ?? new Date().toISOString();
   return {
     id,
@@ -1214,7 +1187,9 @@ export function finalizarFichasConferenciaMultiFoto(data: AppData, nota: NotaPed
 
   for (let i = 0; i < total; i++) {
     const hit = existentes.find((f) => descricaoFichaCorrespondeFoto(f.descricao, i, total));
-    if (!hit) return rebuildFichasNota(data, nota);
+    if (!hit) {
+      throw new Error(`Não foi possível concluir: confira o lançamento da foto ${i + 1}/${total}. Nenhum total foi substituído.`);
+    }
 
     const pct = hit.percentualDescontoCooperativa ?? nota.percentualDescontoCooperativa ?? 0;
     const calc = hit.itens?.length
@@ -1240,6 +1215,14 @@ export function finalizarFichasConferenciaMultiFoto(data: AppData, nota: NotaPed
     ctxFicha = [...without, ...novasFichas];
   }
 
+  const soma = somaTotaisFichasNota(novasFichas, nota.id);
+  const centavos = (valor: number) => Math.round(valor * 100);
+  if (new Set(novasFichas.map(f => f.id)).size !== novasFichas.length ||
+      centavos(soma.valorBruto) !== centavos(nota.valorBruto) ||
+      centavos(soma.valorDesconto) !== centavos(nota.valorDesconto) ||
+      centavos(soma.valorLiquido) !== centavos(nota.valorLiquido)) {
+    throw new Error('As somas das fotos e da entrega não coincidem. Revise os itens antes de concluir; os lançamentos anteriores foram preservados.');
+  }
   const fichaCorrida = recalcularSaldosFichaNota([...without, ...novasFichas], nota);
   const arquivosMensais = upsertArquivoMensal(
     { ...data, fichaCorrida: without },
@@ -1416,24 +1399,11 @@ export function consolidarItensDeFichasNota(
   fichas: FichaCorrida[],
   notaId: string
 ): NotaPedidoItem[] {
-  const map = new Map<string, NotaPedidoItem>();
-  for (const f of fichas.filter((x) => x.notaPedidoId === notaId)) {
-    for (const item of f.itens ?? []) {
-      if ((item.quantidade ?? 0) <= 0) continue;
-      const key =
-        item.produtoInstituicaoId ||
-        `${(item.produtoNome ?? "").trim()}::${(item.unidade ?? "").trim()}`;
-      const valorLinha = valorBrutoItemLinha(item);
-      const existente = map.get(key);
-      if (existente) {
-        existente.quantidade = round2(existente.quantidade + item.quantidade);
-        existente.valorBruto = round2(existente.valorBruto + valorLinha);
-      } else {
-        map.set(key, { ...item, valorBruto: valorLinha });
-      }
-    }
-  }
-  return [...map.values()].sort((a, b) =>
+  // Não refazer uma média nem arredondar quantidades da ficha. As linhas
+  // originais também preservam o desconto arredondado de cada foto.
+  return fichas.filter(f => f.notaPedidoId === notaId)
+    .flatMap(f => (f.itens ?? []).filter(i => i.quantidade > 0)
+      .map(i => ({ ...i, valorBruto: valorBrutoItemLinha(i) }))).sort((a, b) =>
     (a.produtoNome ?? "").localeCompare(b.produtoNome ?? "", "pt-BR")
   );
 }
@@ -1945,7 +1915,19 @@ export function notaQuitadaPorPagamentoCooperativaRegistrado(
     /** PIX com ficha/nota explícitas não quita lançamento novo do mesmo mês. */
     const escopoExplicito =
       (p.fichaIds?.length ?? 0) > 0 || (p.notaPedidoIds?.length ?? 0) > 0;
-    if (escopoExplicito) continue;
+    if (escopoExplicito) {
+      if (pagamentoEscopoIdsResolvemNoAppData(data, p)) continue;
+      // Restore pode trocar IDs. Só inferimos quitação de referências perdidas
+      // para PIX confirmado e entrega com data anterior ao pagamento.
+      if (p.status !== "confirmado") continue;
+      const entregaTs = notaReferenciaTemporalEscopoPagamento(nota);
+      const pagamentoTs = Date.parse(p.pagoEm ?? p.createdAt ?? "");
+      if (!Number.isFinite(entregaTs) || !Number.isFinite(pagamentoTs)) continue;
+      if (entregaTs > pagamentoTs) continue;
+      const conferenciaTs = Date.parse(nota.dataConferencia ?? "");
+      if (!Number.isFinite(conferenciaTs) || conferenciaTs > pagamentoTs) continue;
+      return true;
+    }
 
     const pagoTs = Date.parse(p.pagoEm ?? p.createdAt ?? "");
     if (nota.dataConferencia && Number.isFinite(pagoTs)) {
@@ -2472,14 +2454,10 @@ export function getResumoPagamentoCooperado(
   const mesesFichaEmAbertoAvulso = [
     ...new Set(
       (data.fichaCorrida ?? [])
-        .filter(
-          (f) =>
-            f.mesReferencia &&
-            listarFichasEmAbertoPagamento(data, cooperadoCanonico, f.mesReferencia, coopIdResolved).length > 0
-        )
+        .filter((f) => fichaPertenceCooperado(data, f, cooperadoCanonico, coopIdResolved))
         .map((f) => f.mesReferencia)
     ),
-  ];
+  ].filter((mes) => mes && listarFichasEmAbertoPagamento(data, cooperadoCanonico, mes, coopIdResolved).length > 0);
   for (const avulso of valoresAvulsosPendentesParaMesPagamento(
     data,
     cooperadoCanonico,
@@ -2493,12 +2471,14 @@ export function getResumoPagamentoCooperado(
         tipo: "manual",
         motivo: avulso.motivo.trim() || "Débito avulso",
         valor: avulso.valor,
+        origem: "debito_avulso", referenciaId: avulso.id, dataLancamento: avulso.dataLancamento,
       });
     } else {
       descontosExtras.push({
         tipo: "credito_avulso",
         motivo: avulso.motivo.trim() || "Valor avulso a receber",
         valor: avulso.valor,
+        origem: "credito_avulso", referenciaId: avulso.id, dataLancamento: avulso.dataLancamento,
       });
     }
   }
@@ -3308,7 +3288,8 @@ function chaveConsolidacaoItemPorFoto(
 
 /** Soma itens lançados em várias fotos da mesma entrega. */
 export function consolidarItensLancamentoPorFoto(
-  lancamentos: NotaPedidoItem[][]
+  lancamentos: NotaPedidoItem[][],
+  percentualDesconto = 0
 ): NotaPedidoItem[] {
   const map = new Map<string, NotaPedidoItem>();
   for (let fotoIndex = 0; fotoIndex < lancamentos.length; fotoIndex++) {
@@ -3316,14 +3297,31 @@ export function consolidarItensLancamentoPorFoto(
     for (let itemIndex = 0; itemIndex < lista.length; itemIndex++) {
       const item = lista[itemIndex];
       if (item.quantidade <= 0) continue;
-      const key = chaveConsolidacaoItemPorFoto(item, fotoIndex, itemIndex);
+      // Um ID de catálogo não torna preços ou unidades diferentes equivalentes.
+      const key = JSON.stringify([
+        chaveConsolidacaoItemPorFoto(item, fotoIndex, itemIndex),
+        item.precoUnitario,
+        item.unidade,
+      ]);
       const prev = map.get(key);
       if (prev) {
-        map.set(key, {
+        const combinado = {
           ...prev,
-          quantidade: round2(prev.quantidade + item.quantidade),
+          // Quantidade não é moeda: não descartar milésimos de kg.
+          quantidade: Number((prev.quantidade + item.quantidade).toPrecision(15)),
           valorBruto: round2(prev.valorBruto + item.valorBruto),
-        });
+        };
+        const separado = calcularItensNota([prev, item], percentualDesconto);
+        const junto = calcularItensNota([combinado], percentualDesconto);
+        // A consolidação é só de apresentação. Não pode mudar um centavo do
+        // bruto, do desconto ou do líquido já conferido em cada foto.
+        if (junto.valorBruto === separado.valorBruto &&
+            junto.valorDesconto === separado.valorDesconto &&
+            junto.valorLiquido === separado.valorLiquido) {
+          map.set(key, { ...combinado, valorBruto: junto.valorBruto });
+        } else {
+          map.set(`${key}:occ:${fotoIndex}:${itemIndex}`, { ...item });
+        }
       } else {
         map.set(key, { ...item });
       }

@@ -1,9 +1,11 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { readVersionedNota } from "@/lib/supabase/versionedNotaReadCache";
 import type { NotaPedido } from "@/types";
 import { isNotasPedidoTableMissing } from "@/lib/supabase/errors";
 import { protectNotaAgainstStatusDowngrade, isNotaNaFilaConferenciaResponsavel, sanitizarNotaParaFilaConferencia } from "@/utils/notaStatus";
 import { mergeNotaComFotos } from "@/utils/fotoEntrega";
 import { isInlineDataUrl } from "@/utils/mediaHelpers";
+import { identificarNomeNota, validarNomeNotaParaFila } from '@/lib/supabase/notaAutoria';
 
 const BUCKET = "hb-entregas";
 export const FOTOS_STORAGE_PARTS = "parts";
@@ -87,6 +89,7 @@ export async function deleteAndCompactFotoPart(
       .from(BUCKET)
       .upload(storagePath(cnpj, notaId), JSON.stringify(updated), {
         contentType: "application/json",
+        cacheControl: "0",
         upsert: true,
       });
     const { error: tableErr } = await supabase
@@ -126,7 +129,7 @@ export async function fetchNotaMetaFromStorage(
   await ensureEntregasBucket(supabase);
   const { data: blob, error } = await supabase.storage
     .from(BUCKET)
-    .download(storagePath(cnpj, notaId));
+    .download(storagePath(cnpj, notaId), { cacheNonce: crypto.randomUUID() }, { cache: "no-store" });
   if (error || !blob) return null;
   try {
     const parsed = JSON.parse(await blob.text()) as NotaPedido;
@@ -235,11 +238,13 @@ export async function uploadNotaFotoPartBuffer(
   cooperadoNome?: string,
   contentType = "image/jpeg"
 ): Promise<{ ok: true } | { ok: false; error: string }> {
+  try { nota = await identificarNomeNota(supabase, cnpj, nota, cooperadoNome); }
+  catch (e) { return { ok: false, error: e instanceof Error ? e.message : 'Cooperado não identificado.' }; }
   await ensureEntregasBucket(supabase);
 
   const metaPayload: NotaPedido = {
     ...nota,
-    cooperadoNomeSnapshot: nota.cooperadoNomeSnapshot ?? cooperadoNome,
+    cooperadoNomeSnapshot: nota.cooperadoNomeSnapshot,
     cooperativaCnpj: cnpj,
     fotoPedido: undefined,
     fotosPedido: undefined,
@@ -271,6 +276,7 @@ export async function uploadNotaFotoPartBuffer(
     .from(BUCKET)
     .upload(storagePath(cnpj, nota.id), JSON.stringify(metaPayload), {
       contentType: "application/json",
+      cacheControl: "0",
       upsert: true,
     });
   if (metaErr) {
@@ -330,27 +336,32 @@ export async function uploadNotaToStorage(
   nota: NotaPedido,
   cooperadoNome?: string
 ): Promise<{ ok: true } | { ok: false; error: string }> {
+  try { nota = await identificarNomeNota(supabase, cnpj, nota, cooperadoNome); }
+  catch (e) { return { ok: false, error: e instanceof Error ? e.message : 'Cooperado não identificado.' }; }
   await ensureEntregasBucket(supabase);
 
   // Nunca rebaixar status no storage (ex.: rascunho por cima de aguardando = some da fila).
   const existing = await fetchNotaMetaFromStorage(supabase, cnpj, nota.id);
-  const protectedNota = existing
+  let protectedNota = existing
     ? protectNotaAgainstStatusDowngrade(existing, {
         ...nota,
-        cooperadoNomeSnapshot: nota.cooperadoNomeSnapshot ?? cooperadoNome,
+        cooperadoNomeSnapshot: nota.cooperadoNomeSnapshot,
         cooperativaCnpj: cnpj,
       })
     : {
         ...nota,
-        cooperadoNomeSnapshot: nota.cooperadoNomeSnapshot ?? cooperadoNome,
+        cooperadoNomeSnapshot: nota.cooperadoNomeSnapshot,
         cooperativaCnpj: cnpj,
       };
 
+  try { protectedNota = validarNomeNotaParaFila(protectedNota, existing?.cooperadoNomeSnapshot); }
+  catch (e) { return { ok: false, error: e instanceof Error ? e.message : 'Cooperado não identificado.' }; }
   const body = JSON.stringify(protectedNota);
   const { error } = await supabase.storage
     .from(BUCKET)
     .upload(storagePath(cnpj, nota.id), body, {
       contentType: "application/json",
+      cacheControl: "0",
       upsert: true,
     });
 
@@ -365,18 +376,25 @@ export async function uploadNotaToStorage(
 const NOTAS_STORAGE_DOWNLOAD_CONCURRENCY = 16;
 
 /** Lista só os `<notaId>.json` da pasta do CNPJ (pastas de fotos ficam de fora). */
-async function listNotaJsonFileNames(supabase: SupabaseClient, cnpj: string): Promise<string[]> {
-  await ensureEntregasBucket(supabase);
+async function listNotaJsonFileNames(supabase: SupabaseClient, cnpj: string, strict = false, versions?: Map<string, string>): Promise<string[]> {
+  if (!strict) await ensureEntregasBucket(supabase);
   const names: string[] = [];
   let offset = 0;
   const pageSize = 500;
   for (;;) {
     const { data: page, error } = await supabase.storage
       .from(BUCKET)
-      .list(cnpj, { limit: pageSize, offset });
+      .list(cnpj, { limit: pageSize, offset, sortBy: { column: "name", order: "asc" } });
+    if (error && strict) throw new Error('Não foi possível listar todas as entregas.');
     if (error || !page?.length) break;
     for (const file of page) {
-      if (file.name.endsWith(".json")) names.push(file.name);
+      if (file.name.endsWith(".json")) {
+        names.push(file.name);
+        const etag = file.metadata?.eTag;
+        if (typeof etag === "string" && etag && file.updated_at) {
+          versions?.set(file.name, `${file.id}:${file.updated_at}:${etag}`);
+        }
+      }
     }
     if (page.length < pageSize) break;
     offset += pageSize;
@@ -387,27 +405,52 @@ async function listNotaJsonFileNames(supabase: SupabaseClient, cnpj: string): Pr
 async function downloadNotasJsonParallel(
   supabase: SupabaseClient,
   cnpj: string,
-  fileNames: readonly string[]
+  fileNames: readonly string[], strict = false, versions?: Map<string, string>
 ): Promise<NotaPedido[]> {
   const notas: NotaPedido[] = [];
   let cursor = 0;
+  let failed = false;
   const worker = async () => {
-    for (;;) {
+    while (!failed) {
       const idx = cursor++;
       if (idx >= fileNames.length) return;
-      const { data: blob, error: dlErr } = await supabase.storage
-        .from(BUCKET)
-        .download(`${cnpj}/${fileNames[idx]}`);
-      if (dlErr || !blob) continue;
+      const read = async (): Promise<NotaPedido> => {
+        const download = () => supabase.storage.from(BUCKET).download(
+          `${cnpj}/${fileNames[idx]}`, { cacheNonce: crypto.randomUUID() },
+          { cache: "no-store", ...(strict ? { signal: AbortSignal.timeout(8_000) } : {}) }
+        );
+        let { data: blob, error: dlErr } = await download();
+        if (strict && !failed && (dlErr || !blob)) {
+          ({ data: blob, error: dlErr } = await download());
+        }
+        if (dlErr || !blob) {
+          if (strict) {
+            failed = true;
+            throw new Error('Não foi possível ler todas as entregas.');
+          }
+          throw new Error('Não foi possível ler a entrega.');
+        }
+        try {
+          const parsed = JSON.parse(await blob.text()) as NotaPedido;
+          if (parsed?.id) return parsed;
+          else if (strict) throw new Error('Entrega inválida.');
+        } catch {
+          if (strict) {
+            failed = true;
+            throw new Error('Não foi possível validar todas as entregas.');
+          }
+          throw new Error('Entrega inválida.');
+        }
+        throw new Error('Entrega inválida.');
+      };
       try {
-        const parsed = JSON.parse(await blob.text()) as NotaPedido;
-        if (parsed?.id) notas.push(parsed);
-      } catch {
-        /* ignore corrupt file */
+        notas.push(await readVersionedNota(`${BUCKET}/${cnpj}/${fileNames[idx]}`, versions?.get(fileNames[idx]), read));
+      } catch (error) {
+        if (strict) { failed = true; throw error; }
       }
     }
   };
-  const workers = Math.min(NOTAS_STORAGE_DOWNLOAD_CONCURRENCY, fileNames.length);
+  const workers = Math.min(strict ? 32 : NOTAS_STORAGE_DOWNLOAD_CONCURRENCY, fileNames.length);
   await Promise.all(Array.from({ length: workers }, worker));
   return notas.sort(
     (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
@@ -416,11 +459,12 @@ async function downloadNotasJsonParallel(
 
 export async function fetchNotasFromStorage(
   supabase: SupabaseClient,
-  cnpj: string
+  cnpj: string, strict = false
 ): Promise<NotaPedido[]> {
-  const names = await listNotaJsonFileNames(supabase, cnpj);
+  const versions = strict ? new Map<string, string>() : undefined;
+  const names = await listNotaJsonFileNames(supabase, cnpj, strict, versions);
   if (!names.length) return [];
-  return downloadNotasJsonParallel(supabase, cnpj, names);
+  return downloadNotasJsonParallel(supabase, cnpj, names, strict, versions);
 }
 
 export async function fetchNotaFromStorage(
@@ -432,7 +476,7 @@ export async function fetchNotaFromStorage(
   await ensureEntregasBucket(supabase);
   const { data: blob, error } = await supabase.storage
     .from(BUCKET)
-    .download(storagePath(cnpj, notaId));
+    .download(storagePath(cnpj, notaId), { cacheNonce: crypto.randomUUID() }, { cache: "no-store" });
   if (error || !blob) return null;
   try {
     const parsed = JSON.parse(await blob.text()) as NotaPedido;
@@ -621,8 +665,26 @@ export async function fetchFilaConferenciaFromTable(
 export async function fetchNotasFromTable(
   supabase: SupabaseClient,
   cnpj: string,
-  since?: string
+  since?: string, strict = false
 ): Promise<{ notas: NotaPedido[]; tableMissing: boolean; serverWatermark?: string }> {
+  if (strict) {
+    if (since) throw new Error('A confirmação exige listagem completa.');
+    const rows: Array<{ payload: unknown; status: unknown; updated_at: unknown }> = [];
+    for (let offset = 0; ; offset += 500) {
+      const { data, error } = await supabase.from('notas_pedido').select('payload, status, updated_at')
+        .eq('cooperativa_cnpj', cnpj).order('id', { ascending: true }).range(offset, offset + 499);
+      if (error) {
+        if (isNotasPedidoTableMissing(error)) return { notas: [], tableMissing: true };
+        throw new Error('Não foi possível consultar todas as entregas.');
+      }
+      if (!Array.isArray(data)) throw new Error('Listagem incompleta.');
+      rows.push(...data);
+      if (data.length < 500) break;
+    }
+    const result = mapNotasPedidoTableRows(rows);
+    if (result.notas.length !== rows.length) throw new Error('Entregas inválidas na listagem.');
+    return { ...result, tableMissing: false };
+  }
   if (since) {
     const [deltaRes, filaRes] = await Promise.all([
       supabase
@@ -726,6 +788,8 @@ export async function upsertNotasInTable(
   cooperadoNome?: string
 ): Promise<{ ok: true } | { ok: false; tableMissing: boolean; error?: string }> {
   if (notas.length === 0) return { ok: true };
+  try { notas = await Promise.all(notas.map(n => identificarNomeNota(supabase, cnpj, n, cooperadoNome))); }
+  catch (e) { return { ok: false, tableMissing: false, error: e instanceof Error ? e.message : 'Cooperado não identificado.' }; }
 
   const ids = notas.map((n) => n.id);
   const { data: existingRows, error: existingError } = await supabase
@@ -763,11 +827,14 @@ export async function upsertNotasInTable(
     return sanitizarNotaParaFilaConferencia(next);
   });
 
+  try {
+    for (let i = 0; i < protectedNotas.length; i++) protectedNotas[i] = validarNomeNotaParaFila(protectedNotas[i], existingById.get(protectedNotas[i].id)?.payload?.cooperadoNomeSnapshot);
+  } catch (e) { return { ok: false, tableMissing: false, error: e instanceof Error ? e.message : 'Cooperado não identificado.' }; }
   const rows = protectedNotas.map((nota) => ({
     id: nota.id,
     cooperativa_cnpj: cnpj,
     cooperado_id: nota.cooperadoId,
-    cooperado_nome: cooperadoNome || nota.cooperadoNomeSnapshot || nota.cooperadoId,
+    cooperado_nome: nota.cooperadoNomeSnapshot || nota.cooperadoId,
     status: nota.status,
     mes_referencia: nota.mesReferencia,
     payload: nota,

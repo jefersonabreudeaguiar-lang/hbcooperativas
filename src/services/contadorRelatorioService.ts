@@ -11,6 +11,7 @@ import { listarMesesEmAbertoPagamentoResponsavel } from "@/services/cooperadoEnt
 import { listCooperadosDaCooperativa } from "@/services/cooperadoCloudService";
 import { formatMesesReferenciaRotulo } from "@/utils/format";
 import { generateId, addAuditEntry } from "@/services/dataStore";
+import { reconhecerUnidade } from "@/utils/unidades";
 
 export interface LinhaRazaoAnalitico {
   data: string;
@@ -84,6 +85,29 @@ export interface RelatorioNotasFiscaisCooperados {
   totalLiquido: number;
 }
 
+/** Resume as linhas de origem sem recalcular os respectivos valores brutos. */
+export function resumirItensNotasFiscaisCooperado(itens: readonly ItemResumoFichaMes[]): ItemResumoFichaMes[] {
+  const resumo = new Map<string, ItemResumoFichaMes>();
+  for (const item of itens) {
+    const nome = item.produtoNome.trim().replace(/\s+/g, " ");
+    const unidade = reconhecerUnidade(item.unidade) ?? item.unidade.trim().toLowerCase();
+    const chave = JSON.stringify([
+      nome ? nome.normalize("NFD").replace(/\p{M}/gu, "").toLocaleLowerCase("pt-BR") : item.produtoInstituicaoId,
+      unidade,
+    ]);
+    const existente = resumo.get(chave);
+    if (existente) {
+      existente.quantidade = Number((existente.quantidade + item.quantidade).toPrecision(15));
+      existente.valorBruto = round2(existente.valorBruto + item.valorBruto);
+    } else {
+      resumo.set(chave, { ...item, produtoNome: nome, unidade });
+    }
+  }
+  return [...resumo.values()]
+    .map(item => ({ ...item, precoUnitario: item.quantidade > 0 ? item.valorBruto / item.quantidade : 0 }))
+    .sort((a, b) => a.produtoNome.localeCompare(b.produtoNome, "pt-BR") || a.unidade.localeCompare(b.unidade));
+}
+
 /** Vendas pendentes por cooperado — base para NF do contador (multi-mês). */
 export function getRelatorioNotasFiscaisCooperados(
   data: AppData,
@@ -112,7 +136,7 @@ export function getRelatorioNotasFiscaisCooperados(
       meses: mesesCoop,
       mesesLabel: formatMesesReferenciaRotulo(mesesCoop),
       entregas: itensParcial.entregas,
-      itens: itensParcial.itens,
+      itens: resumirItensNotasFiscaisCooperado(itensParcial.itens),
       valorBruto: resumo.valorBruto,
       descontoCooperativa: resumo.descontoCooperativa,
       valorEntregas: resumo.valorEntregas,

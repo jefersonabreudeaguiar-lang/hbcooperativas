@@ -17,6 +17,7 @@ import { resolveCooperativaCnpj } from "@/services/notaPedidoCloudService";
 import {
   pushCooperativaProfileToCloud,
   pushOperacionalToCloud,
+  syncCooperativaProfileFromCloud,
 } from "@/services/cooperativaSyncCloudService";
 import { ensureMensalidadeCooperado, aplicarConfigMensalidadeCooperativa, mergeConfigMensalidadeCooperativa, getConfigMensalidadeCooperativa } from "@/services/mensalidadeService";
 import { formatCurrency } from "@/utils/format";
@@ -40,6 +41,9 @@ export default function MeuPerfilPage() {
     gerarAutomaticamente: false,
   });
   const [saved, setSaved] = useState(false);
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [profileSaved, setProfileSaved] = useState(false);
+  const [profileSaveError, setProfileSaveError] = useState(false);
   const [cloudSyncing, setCloudSyncing] = useState(false);
   const [cloudSynced, setCloudSynced] = useState<boolean | null>(null);
   const [cloudSyncError, setCloudSyncError] = useState("");
@@ -48,6 +52,13 @@ export default function MeuPerfilPage() {
 
   const coopId = user && data ? getUserCooperativaId(user, data) : undefined;
   const cooperativa = data && coopId ? getCooperativaById(data, coopId) : undefined;
+  const profileCnpj = cooperativa?.cnpj;
+
+  useEffect(() => {
+    if (profileCnpj && user && isDiretoriaRole(user.role)) {
+      void syncCooperativaProfileFromCloud(profileCnpj);
+    }
+  }, [profileCnpj, user]);
 
   useEffect(() => {
     if (user && (isCooperado || !isDiretoriaRole(user.role))) {
@@ -131,61 +142,68 @@ export default function MeuPerfilPage() {
   const cnpjDigits = normalizeCnpj(cooperativa.cnpj ?? "");
   const cnpjValido = cnpjDigits.length === 14;
 
-  const pushPerfilParaNuvem = async () => {
-    const d = getData();
-    const cnpj = await resolveCooperativaCnpj(d, coopId!, user!);
-    const coop = d.cooperativas.find((c) => c.id === coopId);
-    if (cnpj && coop) {
-      await pushCooperativaProfileToCloud(coop);
-      await pushOperacionalToCloud(cnpj, d, coopId!, { authoritative: true });
-    }
-  };
-
-  const handleSave = () => {
-    if (!user || !coopId || !form.nome) return;
-    const now = new Date().toISOString();
-    const senhaCadastroPlain = form.senhaCadastroCooperado?.trim();
-    updateData((d) => {
-      let updated = {
-        ...d,
-        cooperativas: d.cooperativas.map((c) =>
-          c.id === coopId
-            ? {
-                ...c,
-                nome: form.nome!,
-                endereco: form.endereco ?? "",
-                telefone: form.telefone ?? "",
-                email: form.email ?? "",
-                responsavel: form.responsavel ?? c.responsavel,
-                ...(senhaCadastroPlain
-                  ? {
-                      senhaCadastroCooperado: senhaCadastroPlain,
-                      senhaCadastroCooperadoHash: hashPasswordSync(senhaCadastroPlain),
-                    }
-                  : {}),
-                updatedAt: now,
-              }
-            : c
-        ),
-      };
-      const cfgPatch = mergeConfigMensalidadeCooperativa(
-        d.cooperativas.find((c) => c.id === coopId)?.mensalidadeConfig,
-        { ...mensCfg, configSalvaEm: now }
-      );
-      updated = aplicarConfigMensalidadeCooperativa(updated, coopId, cfgPatch);
-      updated = addAuditEntry(updated, {
-        entityType: "cooperativa",
-        entityId: coopId,
-        action: "editar",
-        userId: user.id,
-        userName: user.name,
-        changes: "Perfil da cooperativa e mensalidade atualizados",
+  const handleSave = async () => {
+    if (!user || !coopId || !form.nome || savingProfile) return;
+    setSavingProfile(true);
+    setProfileSaved(false);
+    setProfileSaveError(false);
+    try {
+      const now = new Date().toISOString();
+      const senhaCadastroPlain = form.senhaCadastroCooperado?.trim();
+      const updatedProfileData = updateData((d) => {
+        let updated = {
+          ...d,
+          cooperativas: d.cooperativas.map((c) =>
+            c.id === coopId
+              ? {
+                  ...c,
+                  nome: form.nome!,
+                  endereco: form.endereco ?? "",
+                  telefone: form.telefone ?? "",
+                  email: form.email ?? "",
+                  responsavel: form.responsavel ?? c.responsavel,
+                  ...(senhaCadastroPlain
+                    ? {
+                        senhaCadastroCooperado: senhaCadastroPlain,
+                        senhaCadastroCooperadoHash: hashPasswordSync(senhaCadastroPlain),
+                      }
+                    : {}),
+                  updatedAt: now,
+                }
+              : c
+          ),
+        };
+        const cfgPatch = mergeConfigMensalidadeCooperativa(
+          d.cooperativas.find((c) => c.id === coopId)?.mensalidadeConfig,
+          { ...mensCfg, configSalvaEm: now }
+        );
+        updated = aplicarConfigMensalidadeCooperativa(updated, coopId, cfgPatch);
+        updated = addAuditEntry(updated, {
+          entityType: "cooperativa",
+          entityId: coopId,
+          action: "editar",
+          userId: user.id,
+          userName: user.name,
+          changes: "Perfil da cooperativa e mensalidade atualizados",
+        });
+        return updated;
       });
-      return updated;
-    });
-    void pushPerfilParaNuvem();
-    setSaved(true);
-    setTimeout(() => setSaved(false), 3000);
+      const coop = updatedProfileData.cooperativas.find((c) => c.id === coopId);
+      if (!coop || !(await pushCooperativaProfileToCloud(coop))) {
+        setProfileSaveError(true);
+        return;
+      }
+      const latestData = getData();
+      const cnpj = await resolveCooperativaCnpj(latestData, coopId, user);
+      if (cnpj) {
+        await pushOperacionalToCloud(cnpj, latestData, coopId, { authoritative: true });
+      }
+      setProfileSaved(true);
+    } catch {
+      setProfileSaveError(true);
+    } finally {
+      setSavingProfile(false);
+    }
   };
 
   const handleRemoverSenhaCadastro = async () => {
@@ -327,10 +345,12 @@ export default function MeuPerfilPage() {
         </div>
 
         {canEdit && (
-          <Button className="mt-6" onClick={handleSave}>
-            <Save size={18} /> {saved ? "Salvo!" : "Salvar alterações"}
+          <Button className="mt-6" onClick={handleSave} disabled={savingProfile}>
+            <Save size={18} /> {savingProfile ? "Salvando…" : "Salvar alterações"}
           </Button>
         )}
+        {profileSaved && <p role="status" className="mt-2 text-sm text-green-700">Perfil salvo na nuvem.</p>}
+        {profileSaveError && <p role="alert" className="mt-2 text-sm text-red-700">A gravação do perfil na nuvem não foi confirmada. Tente salvar novamente.</p>}
       </Card>
 
       {coopId && (

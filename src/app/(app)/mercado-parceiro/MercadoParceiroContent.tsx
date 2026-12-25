@@ -19,14 +19,12 @@ import {
   solicitarMudancaPixMercado,
 } from "@/services/creditApiService";
 import { formatCentsBRL } from "@/modules/hb-credit/engine/money";
+import type { ContaCoopRecebiveisResumo } from "@/modules/hb-credit/types";
 import type { ContaCoopCompraEstornavel, ContaCoopIntent, ContaCoopParceiro, ContaCoopSettlement, ContaCoopSolicitacaoEstorno } from "@/modules/hb-credit/types";
-import { ContaCoopFiscalNotesMercadoPanel } from "@/components/hb-credit/ContaCoopFiscalNotesMercadoPanel";
-import { MercadoHbCreditNfDispensadaAviso } from "@/components/hb-credit/MercadoHbCreditNfDispensadaAviso";
 import { MercadoContaCoopTermosGate } from "@/components/hb-credit/MercadoContaCoopTermosGate";
-import { isHbCreditMercadoNfDispensada } from "@/lib/hb-credit/hbCreditMercadoNfPolicy";
 import { textoResumoAcordoDescontoMercado, getClausulasTermoMercadoContaCoop, TERMO_MERCADO_CONTA_COOP_VERSAO } from "@/config/termoUsoMercadoContaCoop";
 import { PageSkeleton } from "@/components/ui/PageSkeleton";
-import { cn, formatCpfCnpj, formatDateTime, formatMesReferencia, getCurrentMesReferencia } from "@/utils/format";
+import { cn, formatCpfCnpj, formatDateTime, formatMesReferencia } from "@/utils/format";
 import { Eye } from "lucide-react";
 import {
   clearHbCreditMercadoCobrancaDraft,
@@ -100,23 +98,26 @@ function MercadoParceiroContent() {
   const [estornoFormError, setEstornoFormError] = useState("");
   const [estornoFormSuccess, setEstornoFormSuccess] = useState("");
   const estornoFormRef = useRef<HTMLDivElement>(null);
-  const [fiscalPendentes, setFiscalPendentes] = useState(0);
   const [cooperativaNome, setCooperativaNome] = useState("Cooperativa parceira");
   const [needsTermsAcceptance, setNeedsTermsAcceptance] = useState(false);
   const [pixChangePending, setPixChangePending] = useState(false);
   const [pixChangeUnlocked, setPixChangeUnlocked] = useState(false);
   const [tab, setTab] = useState<MercadoTab>("inicio");
 
+  const [resumoRecebiveis, setResumoRecebiveis] = useState<ContaCoopRecebiveisResumo | null>(null);
+  const reloadInFlightRef = useRef(false);
   const reload = useCallback(async () => {
+    if (reloadInFlightRef.current) return;
+    reloadInFlightRef.current = true;
     setLoading(true);
     setError("");
     try {
       const data = await fetchMercadoParceiroData();
+      setResumoRecebiveis(data.resumoRecebiveis!);
       setParceiro(data.parceiro ?? null);
       setIntents(data.intents ?? []);
       setRecebiveis(data.recebiveis ?? []);
       setSettlements(data.settlements ?? []);
-      setFiscalPendentes(Number(data.fiscalPendentes ?? 0));
       setCooperativaNome(data.cooperativaNome ?? "Cooperativa parceira");
       setNeedsTermsAcceptance(Boolean(data.needsTermsAcceptance));
       setPixChangePending(Boolean(data.pixChange?.pending));
@@ -139,13 +140,24 @@ function MercadoParceiroContent() {
     } catch (e) {
       setError(e instanceof Error ? e.message : "Erro ao carregar painel.");
     } finally {
+      reloadInFlightRef.current = false;
       setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    reload();
+    const initial = window.setTimeout(() => void reload(), 0);
     void import("@/lib/hb-credit/gerarQrDataUrl");
+    const refresh = () => { if (document.visibilityState === "visible") void reload(); };
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    const timer = window.setInterval(refresh, 60_000);
+    return () => {
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+      window.clearInterval(timer);
+      window.clearTimeout(initial);
+    };
   }, [reload]);
 
   const cobrancaAberta = peekHbCreditMercadoCobrancaDraft();
@@ -341,7 +353,6 @@ function MercadoParceiroContent() {
   };
 
   const pendenteConfirmacao = settlements.find((s) => s.status === "aguardando_mercado");
-  const mesReferencia = getCurrentMesReferencia();
 
   const irParaConfirmacaoLiquidacao = () => {
     setTab("mais");
@@ -351,20 +362,12 @@ function MercadoParceiroContent() {
   };
 
   const resumoMercado = useMemo(() => {
-    const abertoCents = recebiveis
-      .filter((r) => r.status === "aberto")
-      .reduce((sum, r) => sum + r.amountCents, 0);
-    const elegivelCents = recebiveis
-      .filter((r) => r.status === "elegivel")
-      .reduce((sum, r) => sum + r.amountCents, 0);
-    const emLiquidacaoCents = recebiveis
-      .filter((r) => r.status === "em_processamento")
-      .reduce((sum, r) => sum + r.amountCents, 0);
-    const aguardandoAssinaturaCents = settlements
-      .filter((s) => s.status === "aguardando_mercado")
-      .reduce((sum, s) => sum + s.totalCents, 0);
+    const abertoCents = resumoRecebiveis?.abertoCents ?? 0;
+    const elegivelCents = resumoRecebiveis?.elegivelCents ?? 0;
+    const emLiquidacaoCents = resumoRecebiveis?.emProcessamentoCents ?? 0;
+    const aguardandoAssinaturaCents = resumoRecebiveis?.aguardandoConfirmacaoCents ?? 0;
     const aReceberCents = abertoCents + elegivelCents;
-    const totalPendenteCents = aReceberCents + emLiquidacaoCents + aguardandoAssinaturaCents;
+    const totalPendenteCents = resumoRecebiveis?.totalPendenteCents ?? 0;
     const nfPercent =
       aReceberCents > 0 ? Math.min(100, Math.round((elegivelCents / aReceberCents) * 100)) : 0;
 
@@ -377,9 +380,10 @@ function MercadoParceiroContent() {
       totalPendenteCents,
       nfPercent,
     };
-  }, [recebiveis, settlements]);
+  }, [resumoRecebiveis]);
 
   if (loading && !parceiro) return <PageSkeleton />;
+  if (!resumoRecebiveis) return <div className="space-y-4"><AlertBanner variant="error" title="Saldo não consultado">{error || "Não foi possível conferir os recebíveis na nuvem."}</AlertBanner><Button onClick={() => void reload()}>Tentar novamente</Button></div>;
 
   const ativo = parceiro?.status === "ativo";
   const pendente = parceiro?.status === "pendente";
@@ -397,14 +401,9 @@ function MercadoParceiroContent() {
         <p className="text-xs font-semibold uppercase tracking-wider text-green-700">HB Créditos · Mercado</p>
         <h1 className="text-2xl font-bold text-gray-900">{parceiro?.nomeMercado ?? "Mercado parceiro"}</h1>
         <p className="text-sm text-gray-500">Vendas com crédito interno da cooperativa</p>
+        <Button size="sm" variant="secondary" onClick={() => void reload()} disabled={loading}>{loading ? "Atualizando…" : "Atualizar saldos"}</Button>
       </header>
 
-      {parceiro && (
-        <MercadoHbCreditNfDispensadaAviso
-          partnerId={parceiro.id}
-          cooperativaCnpj={parceiro.cooperativaCnpj}
-        />
-      )}
 
       <ContaCoopSegmentTabs
         tabs={[
@@ -435,21 +434,9 @@ function MercadoParceiroContent() {
           <div className="overflow-hidden rounded-3xl bg-gradient-to-br from-green-800 via-green-700 to-emerald-600 p-6 text-white shadow-lg">
             <p className="text-sm font-medium text-green-100">A receber da cooperativa</p>
             <p className="mt-1 text-4xl font-bold tracking-tight">{formatCentsBRL(resumoMercado.aReceberCents)}</p>
-            <p className="mt-1 text-xs text-green-200">{formatMesReferencia(mesReferencia)} · vendas aguardando repasse</p>
-            {!isHbCreditMercadoNfDispensada() && (
-            <div className="mt-5 space-y-2">
-              <div className="flex justify-between text-xs text-green-100">
-                <span>Com NF conferida {formatCentsBRL(resumoMercado.elegivelCents)}</span>
-                <span>Aguardando NF {formatCentsBRL(resumoMercado.abertoCents)}</span>
-              </div>
-              <div className="h-2 overflow-hidden rounded-full bg-green-900/40">
-                <div
-                  className="h-full rounded-full bg-white/90 transition-all"
-                  style={{ width: `${resumoMercado.nfPercent}%` }}
-                />
-              </div>
-            </div>
-            )}
+            <p className="mt-1 text-xs text-green-200">Todos os meses · valor líquido das vendas aguardando repasse</p>
+            <p className="mt-2 text-xs text-green-100">Consultado em {new Date(resumoRecebiveis.consultadoEm).toLocaleString("pt-BR")}{error ? " · Não atualizado: tente novamente" : ""}</p>
+            {resumoRecebiveis.emRevisaoCents > 0 && <p className="mt-2 text-sm">Em revisão: {formatCentsBRL(resumoRecebiveis.emRevisaoCents)}</p>}
             {(resumoMercado.emLiquidacaoCents > 0 || resumoMercado.aguardandoAssinaturaCents > 0) && (
               <div className="mt-4 flex flex-wrap gap-x-4 gap-y-1 text-xs text-green-100">
                 {resumoMercado.emLiquidacaoCents > 0 && (
@@ -467,21 +454,17 @@ function MercadoParceiroContent() {
               <p className="text-xs text-gray-500">Pronto p/ pagamento</p>
               <p className="mt-1 text-lg font-bold text-gray-900">
                 {formatCentsBRL(
-                  isHbCreditMercadoNfDispensada()
-                    ? resumoMercado.aReceberCents
-                    : resumoMercado.elegivelCents
+                  resumoMercado.aReceberCents
                 )}
               </p>
             </Card>
             <Card className="!p-4 text-center">
               <p className="text-xs text-gray-500">
-                {isHbCreditMercadoNfDispensada() ? "Aguardando confirmação" : "Aguardando NF"}
+                {"Aguardando confirmação"}
               </p>
               <p className="mt-1 text-lg font-bold text-gray-900">
                 {formatCentsBRL(
-                  isHbCreditMercadoNfDispensada()
-                    ? resumoMercado.aguardandoAssinaturaCents
-                    : resumoMercado.abertoCents
+                  resumoMercado.aguardandoAssinaturaCents
                 )}
               </p>
             </Card>
@@ -985,7 +968,6 @@ function MercadoParceiroContent() {
             </div>
           )}
 
-          {ativo && !isHbCreditMercadoNfDispensada() && <ContaCoopFiscalNotesMercadoPanel />}
 
           <Card className="p-5 space-y-2">
             <h3 className="font-semibold">Histórico de liquidações</h3>
@@ -1015,7 +997,8 @@ function MercadoParceiroContent() {
                 <span className="capitalize text-gray-600">{r.status}</span>
               </div>
             ))}
-            {!recebiveis.length && <p className="text-sm text-gray-500">Nenhum recebível ainda.</p>}
+            <p className="text-xs text-gray-500">Últimos 20 recebíveis pendentes. Os totais do início incluem todos os registros e meses.</p>
+            {!recebiveis.length && <p className="text-sm text-gray-500">Nenhum recebível pendente.</p>}
           </Card>
         </div>
       )}
@@ -1025,12 +1008,6 @@ function MercadoParceiroContent() {
         {success && (
           <AlertBanner variant="info" title="Tudo certo">
             {success}
-          </AlertBanner>
-        )}
-        {ativo && !isHbCreditMercadoNfDispensada() && fiscalPendentes > 0 && (
-          <AlertBanner variant="warning" title="Notas fiscais pendentes">
-            Você tem {fiscalPendentes} venda(s) sem NF conferida em {formatMesReferencia(mesReferencia)}. Anexe as notas
-            na aba Mais para liberar o pagamento.
           </AlertBanner>
         )}
         {pendente && (

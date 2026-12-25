@@ -8,16 +8,15 @@ import {
 } from "@/lib/security/authRoutes";
 import { getAppBaseUrl } from "@/lib/security/appUrl";
 import { rateLimitPasswordReset } from "@/lib/security/rateLimit";
-import { normalizeAuthEmail } from "@/lib/security/appCreator";
 import { sendPasswordResetEmail } from "@/lib/email/sendPasswordResetEmail";
 import { createPasswordResetToken } from "@/lib/supabase/passwordResetTokens";
 import { isPasswordResetTableReady } from "@/lib/supabase/passwordResetSchema";
-import { findAppUserByEmail, isAppUsersTableReady, logSecurityEvent } from "@/lib/supabase/usersAuth";
+import { queryAppUserByEmailExact, isAppUsersTableReady, logSecurityEvent } from "@/lib/supabase/usersAuth";
 
 const GENERIC_OK = {
   ok: true,
   message:
-    "Se o e-mail estiver cadastrado como cooperado, você receberá um link para redefinir a senha.",
+    "Se o e-mail estiver vinculado a uma conta elegível, você receberá um link para redefinir a senha.",
 };
 
 export async function POST(request: Request) {
@@ -27,7 +26,7 @@ export async function POST(request: Request) {
   if (!rateLimitPasswordReset(request)) return authRateLimited();
 
   const body = await request.json().catch(() => null);
-  const email = normalizeAuthEmail(String(body?.email ?? ""));
+  const email = String(body?.email ?? "").trim().toLowerCase();
 
   if (!email || !email.includes("@")) {
     return NextResponse.json({ error: "Informe um e-mail válido." }, { status: 400 });
@@ -40,7 +39,7 @@ export async function POST(request: Request) {
   if (!(await isPasswordResetTableReady(supabase))) {
     return NextResponse.json(
       {
-        error: "Recuperação de senha indisponível. Execute APPLY_PASSWORD_RESET.sql no Supabase.",
+        error: "Recuperação de senha temporariamente indisponível.",
         code: "PASSWORD_RESET_TABLE_MISSING",
       },
       { status: 503 }
@@ -48,9 +47,9 @@ export async function POST(request: Request) {
   }
 
   const ip = clientIp(request);
-  const user = await findAppUserByEmail(supabase, email);
+  const user = await queryAppUserByEmailExact(supabase, email);
 
-  if (user?.active && user.role === "cooperado") {
+  if (user?.active && (user.role === "cooperado" || user.role === "responsavel")) {
     try {
       const token = await createPasswordResetToken(supabase, user.id, ip);
       const resetUrl = `${getAppBaseUrl(request)}/redefinir-senha?token=${encodeURIComponent(token)}`;

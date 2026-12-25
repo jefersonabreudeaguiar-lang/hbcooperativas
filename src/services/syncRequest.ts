@@ -36,6 +36,7 @@ import {
 import { runCooperadoGaSyncBaseInformacoesFinanceiras } from "@/lib/cooperado/cooperadoGaBaseInformacoesFinanceirasSync";
 import { scheduleCooperadoGaValorRevisionLightSync } from "@/lib/cooperado/cooperadoGaRevisionLightSync";
 import { getSession } from "@/services/dataStore";
+import { STAFF_ENTRADA_REFRESH_EVENT } from "@/lib/staff/staffEntradaCoordination";
 import {
   capStaffConferenciaSyncTierRequest,
   shouldBlockStaffAutoSyncDuringConferencia,
@@ -391,8 +392,13 @@ export function requestAppSyncImmediate(): void {
 }
 
 /** Responsável — Atualizar: puxa a nuvem sem sync bidirecional (não zera o painel). */
-export function requestStaffGestaoAtualizar(): void {
+export function requestStaffGestaoAtualizar(): "painel" | "sync" {
+  if (typeof window !== "undefined" &&
+      !window.dispatchEvent(new Event(STAFF_ENTRADA_REFRESH_EVENT, { cancelable: true }))) {
+    return "painel";
+  }
   requestSyncTier("operacional_full", { force: true, immediate: true, userInitiated: true });
+  return "sync";
 }
 
 /** @internal — compat com testes que importavam debounce constante */

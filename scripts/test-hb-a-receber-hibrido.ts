@@ -1,5 +1,5 @@
 /**
- * A receber híbrido: ficha ganha; overlay cobre o buraco; lastro não zera.
+ * A receber híbrido: ficha ganha; overlay cobre o buraco; descontos integrais zeram o líquido.
  * npx tsx scripts/test-hb-a-receber-hibrido.ts
  */
 import assert from "node:assert/strict";
@@ -43,8 +43,8 @@ const overlay = [
 }
 
 {
-  assert.equal(aplicarDebitoHbHibridoNoValor(80, 80), 80, "desconto igual ao lastro não zera");
-  assert.equal(aplicarDebitoHbHibridoNoValor(50, 80), 50, "desconto maior que o lastro não zera");
+  assert.equal(aplicarDebitoHbHibridoNoValor(80, 80), 0, "desconto integral zera o líquido");
+  assert.equal(aplicarDebitoHbHibridoNoValor(50, 80), 0, "desconto maior que a base não restaura valor antigo");
   assert.equal(aplicarDebitoHbHibridoNoValor(0, 80), 0);
 }
 
@@ -95,6 +95,16 @@ const overlay = [
   const h = aplicarDebitoHbHibridoNaParidade(paridade, overlay);
   assert.equal(h.valorLiquido, 420);
   assert.ok(h.descontosExtras.some((d) => d.tipo === "conta_coop"));
+  const original = JSON.stringify(paridade);
+  let telaAnterior = h;
+  for (let retorno = 0; retorno < 100; retorno++) {
+    telaAnterior = aplicarDebitoHbHibridoNaParidade(telaAnterior, overlay);
+    assert.equal(telaAnterior.valorLiquido, 420, "voltar ao Início não reaplica o mesmo desconto");
+    assert.equal(aplicarDebitoHbHibridoNaParidade(paridade, overlay).valorLiquido, 420);
+  }
+  assert.equal(JSON.stringify(paridade), original, "leitura não modifica a base financeira");
+  const integral = aplicarDebitoHbHibridoNaParidade(paridade, [{ ...overlay[0]!, valorReais: 500 }]);
+  assert.equal(aplicarDebitoHbHibridoNaParidade(integral, overlay).valorLiquido, 0);
 }
 
 const ROOT = join(import.meta.dirname ?? __dirname, "..");
@@ -109,6 +119,8 @@ assert.doesNotMatch(
 
 const inicio = readFileSync(join(ROOT, "src/hooks/useCooperadoInicioValorReceberCardState.ts"), "utf8");
 assert.match(inicio, /escolherDebitoHbHibrido/, "Início aplica híbrido no A receber");
+assert.doesNotMatch(inicio, /aplicarDebitoHbHibridoNoValor/, "Início nunca subtrai HB do líquido persistido");
+assert.match(inicio, /aplicarDebitoHbHibridoNaParidade\(paridadeBase, overlayLinhas\)/);
 assert.match(inicio, /permitirQuedaPorHb/, "Início pode cair quando há débito HB");
 
 const financeiro = readFileSync(join(ROOT, "src/app/(app)/ficha-corrida/FichaCorridaContent.tsx"), "utf8");

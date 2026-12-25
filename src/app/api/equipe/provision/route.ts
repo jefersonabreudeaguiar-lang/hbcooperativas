@@ -21,7 +21,6 @@ type EquipeProvisionBody = {
   password?: string;
   name?: string;
   role?: UserRole;
-  cooperativaId?: string;
   cooperativaCnpj?: string;
   funcao?: string;
   modoAcesso?: ModoAcesso;
@@ -45,7 +44,6 @@ function parseBody(body: EquipeProvisionBody | null) {
     password,
     name,
     role,
-    cooperativaId: body?.cooperativaId ? String(body.cooperativaId) : undefined,
     cooperativaCnpj: cnpj.length === 14 ? cnpj : "",
     funcao: body?.funcao ? String(body.funcao).trim() : undefined,
     modoAcesso: (body?.modoAcesso === "parcial" ? "parcial" : "total") as ModoAcesso,
@@ -55,7 +53,26 @@ function parseBody(body: EquipeProvisionBody | null) {
   };
 }
 
-/** Cadastro/atualização de responsável ou tesoureiro — somente equipe autorizada. */
+export async function GET(request: Request) {
+  const cnpj = normalizeCnpj(new URL(request.url).searchParams.get("cnpj") ?? "");
+  if (cnpj.length !== 14) {
+    return NextResponse.json({ error: "Informe o CNPJ da cooperativa." }, { status: 400 });
+  }
+  const guard = await guardCooperativaApi(request, cnpj, { requireManagement: true });
+  if (!guard.ok) return guard.response;
+  if (!guard.session) return NextResponse.json({ error: "Autenticação necessária." }, { status: 401 });
+  const denied = requireEquipeManagementRole(guard.session, true);
+  if (denied) return denied;
+  const { data, error } = await getSupabaseAdmin()!.from("app_users")
+    .select("id,email,name,active,funcao")
+    .eq("role", "contador")
+    .eq("cooperativa_cnpj", cnpj)
+    .order("name");
+  if (error) return NextResponse.json({ error: "Não foi possível listar os contadores." }, { status: 503 });
+  return NextResponse.json({ contadores: data });
+}
+
+/** Cadastro dos membros da equipe autorizada. */
 export async function POST(request: Request) {
   const body = await request.json().catch(() => null);
   const input = parseBody(body);
@@ -76,24 +93,30 @@ export async function POST(request: Request) {
   });
   if (!guard.ok) return guard.response;
 
-  const equipeDenied = requireEquipeManagementRole(guard.session, guard.enforced);
+  if (!guard.session) return NextResponse.json({ error: "Autenticação necessária." }, { status: 401 });
+  const equipeDenied = requireEquipeManagementRole(guard.session, true);
   if (equipeDenied) return equipeDenied;
 
   const supabase = getSupabaseAdmin()!;
+  const { data: cooperativa, error: coopError } = await supabase
+    .from("cooperativas").select("id").eq("cnpj", input.cooperativaCnpj).maybeSingle();
+  if (coopError) return NextResponse.json({ error: "Não foi possível consultar a cooperativa." }, { status: 503 });
+  if (!cooperativa) return NextResponse.json({ error: "Cooperativa não encontrada." }, { status: 404 });
   const emailTaken = await findAppUserByEmail(supabase, input.email);
-  if (emailTaken && emailTaken.id !== input.id) {
+  if (emailTaken) {
     return NextResponse.json({ error: "Este e-mail já está cadastrado." }, { status: 409 });
   }
 
   const user = await upsertAppUserWithRoleRepair(supabase, {
+    createOnly: true,
     id: input.id,
     email: input.email,
     password: input.password,
     name: input.name,
     role: input.role,
-    cooperativaId: input.cooperativaId,
+    cooperativaId: cooperativa.id,
     cooperativaCnpj: input.cooperativaCnpj,
-    funcao: input.funcao || "Responsável",
+    funcao: input.funcao || (input.role === "contador" ? "Contador" : "Responsável"),
     responsavelPrincipal: false,
     modoAcesso: input.modoAcesso,
     permissoesExtras: input.permissoesExtras,
@@ -130,6 +153,9 @@ export async function PATCH(request: Request) {
   if (!input.id || !input.cooperativaCnpj) {
     return NextResponse.json({ error: "Informe o membro e o CNPJ da cooperativa." }, { status: 400 });
   }
+  if (input.password && input.password.length < 6) {
+    return NextResponse.json({ error: "Senha deve ter no mínimo 6 caracteres." }, { status: 400 });
+  }
 
   const guard = await guardCooperativaApi(request, input.cooperativaCnpj, {
     requireManagement: true,
@@ -137,12 +163,16 @@ export async function PATCH(request: Request) {
   });
   if (!guard.ok) return guard.response;
 
-  const equipeDenied = requireEquipeManagementRole(guard.session, guard.enforced);
+  if (!guard.session) return NextResponse.json({ error: "Autenticação necessária." }, { status: 401 });
+  const equipeDenied = requireEquipeManagementRole(guard.session, true);
   if (equipeDenied) return equipeDenied;
 
   const supabase = getSupabaseAdmin()!;
-  const { data: existing, error } = await supabase.from("app_users").select("*").eq("id", input.id).maybeSingle();
-  if (error || !existing) {
+  const { data: existing, error } = await supabase.from("app_users").select("*")
+    .eq("id", input.id)
+    .eq("cooperativa_cnpj", input.cooperativaCnpj)
+    .maybeSingle();
+  if (error || !existing || !isEquipeProvisionRole(existing.role)) {
     return NextResponse.json({ error: "Membro não encontrado na nuvem." }, { status: 404 });
   }
   if (existing.responsavel_principal && input.active === false) {

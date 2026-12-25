@@ -7,6 +7,7 @@ import type {
   ContaCoopLimiteCooperado,
   ContaCoopLiquidacaoPreview,
   ContaCoopParceiro,
+  ContaCoopRecebiveisResumo,
   ContaCoopPixChangeRequest,
   ContaCoopPinResetRequest,
   ContaCoopCooperadoPinResetRequest,
@@ -168,8 +169,8 @@ export async function fetchCreditLimitesRevision(cnpj: string) {
 export async function fetchCreditParceiros(cnpj: string): Promise<ContaCoopParceiro[]> {
   const res = await secureApiFetch(`/api/credit/parceiros?cnpj=${encodeURIComponent(cnpj)}`);
   const data = await parseJson<{ ok?: boolean; parceiros?: ContaCoopParceiro[] }>(res);
-  if (!res.ok || !data.ok) throw new Error(data.error ?? "Erro ao carregar mercados.");
-  return data.parceiros ?? [];
+  if (!res.ok || !data.ok || !Array.isArray(data.parceiros) || data.parceiros.some(p => !p.recebiveisResumo || p.recebiveisResumo.partnerId !== p.id)) throw new Error(data.error ?? "Não foi possível conferir os saldos dos mercados.");
+  return data.parceiros;
 }
 
 export async function postCreditLimites(body: Record<string, unknown>) {
@@ -604,6 +605,11 @@ export async function authorizeCreditPayment(input: {
 
   if (!res || !res.ok || !data.ok) throw new Error(data.error ?? "Pagamento recusado.");
 
+  let syncContaCoop: AuthorizeCreditPaymentResult["syncContaCoop"] = "pending";
+  let syncContaCoopError: string | undefined;
+  // A autorização já foi confirmada: falhas locais não recusam a compra.
+  const projectConfirmedPayment = async () => {
+  try {
   notifyHbCreditLimiteSynced({ immediate: true });
 
   const isCooperadoTransfer =
@@ -613,9 +619,6 @@ export async function authorizeCreditPayment(input: {
   const coopId =
     input.cooperativaId ??
     local.cooperados.find((c) => c.id === input.cooperadoId)?.cooperativaId;
-
-  let syncContaCoop: AuthorizeCreditPaymentResult["syncContaCoop"];
-  let syncContaCoopError: string | undefined;
 
   if (coopId && input.cnpj) {
     syncContaCoop = "pending";
@@ -675,6 +678,14 @@ export async function authorizeCreditPayment(input: {
     syncContaCoop = "pending";
     syncContaCoopError = "refresh_not_executed_missing_cooperativa_or_cnpj";
   }
+
+  } catch {
+    syncContaCoop = "pending";
+    syncContaCoopError = "post_authorization_local_sync_failed";
+  }
+  };
+  // A confirmação não espera uma rede lenta para atualizar a ficha.
+  await Promise.race([projectConfirmedPayment(), sleepMs(1200)]);
 
   return {
     ...data,
@@ -820,6 +831,7 @@ export async function fetchMercadoParceiroData() {
     parceiro?: ContaCoopParceiro;
     intents?: ContaCoopIntent[];
     recebiveis?: { id: string; amountCents: number; status: string; createdAt: string }[];
+    resumoRecebiveis?: ContaCoopRecebiveisResumo;
     settlements?: ContaCoopSettlement[];
     hasPin?: boolean;
     pinLocked?: boolean;
@@ -834,7 +846,7 @@ export async function fetchMercadoParceiroData() {
       approvedRequest?: ContaCoopPixChangeRequest | null;
     };
   }>(res);
-  if (!res.ok || !data.ok) throw new Error(data.error ?? "Erro ao carregar mercado.");
+  if (!res.ok || !data.ok || !data.resumoRecebiveis || data.resumoRecebiveis.partnerId !== data.parceiro?.id) throw new Error(data.error ?? "Não foi possível conferir os recebíveis do mercado. Atualize novamente.");
   return data;
 }
 
@@ -1090,7 +1102,8 @@ export async function fetchHbUtilizacaoResumoCooperado(
   cnpj: string,
   cooperadoId: string | string[],
   mesReferencia: string,
-  saldoBaseAReceber?: number
+  saldoBaseAReceber?: number,
+  options?: { somentePendentes?: boolean }
 ) {
   const ids = [...new Set((Array.isArray(cooperadoId) ? cooperadoId : [cooperadoId]).filter(Boolean))];
   const primary = ids[0] ?? "";
@@ -1101,6 +1114,7 @@ export async function fetchHbUtilizacaoResumoCooperado(
     mesReferencia,
   });
   if (extra.length) params.set("cooperadoIds", extra.join(","));
+  if (options?.somentePendentes) params.set("somentePendentes", "true");
   if (saldoBaseAReceber != null && Number.isFinite(saldoBaseAReceber)) {
     params.set("saldoBaseAReceber", saldoBaseAReceber.toFixed(2));
   }

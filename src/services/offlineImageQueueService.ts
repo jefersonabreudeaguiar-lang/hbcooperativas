@@ -82,6 +82,31 @@ export async function listPendingDeliveryImages(
   }
 }
 
+/** A atualização só precisa dos IDs; evita clonar as fotos da fila offline. */
+export async function listPendingDeliveryNoteIds(): Promise<string[]> {
+  const db = await openDb();
+  try {
+    return await new Promise<string[]>((resolve, reject) => {
+      const tx = db.transaction(STORE, "readonly");
+      const cursor = tx.objectStore(STORE).index("byNota").openKeyCursor(null, "nextunique");
+      const ids: string[] = [];
+      cursor.onsuccess = () => {
+        const row = cursor.result;
+        if (!row) {
+          resolve(ids);
+          return;
+        }
+        if (typeof row.key === "string") ids.push(row.key);
+        row.continue();
+      };
+      cursor.onerror = () => reject(cursor.error ?? new Error("Erro ao ler fila offline."));
+      tx.onabort = () => reject(tx.error ?? new Error("Leitura da fila offline interrompida."));
+    });
+  } finally {
+    db.close();
+  }
+}
+
 export async function removePendingDeliveryImage(id: string): Promise<void> {
   const db = await openDb();
   try {

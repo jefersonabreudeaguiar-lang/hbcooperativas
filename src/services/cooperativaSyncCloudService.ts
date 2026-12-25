@@ -8,11 +8,13 @@ import {
 import { peekStaffGestaoLastGood, preservarStaffGestaoContraWipe } from "@/lib/staff/staffGestaoSnapshotGuard";
 import { staffGestaoPerfilReaplicarAbaLastGoodPermitido } from "@/lib/staff/staffGestaoPerfilDesktop";
 import { secureApiFetch } from "@/lib/security/clientSession";
+import { prepararLivroCaixaSync } from "@/services/livroCaixaSyncPayload";
 import type { ContratosSyncPayload, OperacionalSyncPayload } from "@/lib/supabase/cooperativaSyncStorage";
+import { registrarCatalogoCloudLeitura } from "@/lib/staff/staffCatalogoCloudLeitura";
 import { getData, getDataOperationalTruth, saveDataSafe, runWithBatchedSaveAsync } from "@/services/dataStore";
 import { syncCooperadosFromCloud, fetchCooperadosFromCloud, pushCooperadoToCloud } from "@/services/cooperadoCloudService";
 import { syncNotasPedidoFromCloud, patchNotaPedidoInCloud } from "@/services/notaPedidoCloudService";
-import { fetchCooperativaByCnpjFromCloud, mergeCooperativaIntoData } from "@/services/cooperativaCloudService";
+import { fetchCooperativaProfileFromCloud, mergeCooperativaIntoData } from "@/services/cooperativaCloudService";
 import { mergeArquivosMensaisFromCloud, overlayContaCoopDescontosLocalAposReplace, reconciliarFichaFromNotasConferidas, dedupeFichaCorridaPorNota, aplicarNotasPedidoExcluidas, idsNotasPedidoExcluidas } from "@/services/notaPedidoService";
 import { posProcessarIntegridadePagamentosCooperativa, cooperadoMesTemPagamentoNaLista, type RegistroPagamentoResponsavelPatch } from "@/services/pagamentoIntegridadeService";
 import {
@@ -442,6 +444,7 @@ function mergeLivroCaixaExcluidosFromCloud(
 }
 
 function mergeLivroCaixaFromCloud(
+  coopId: string,
   localCoop: LivroCaixaLancamento[],
   cloudItems: LivroCaixaLancamento[],
   cloudSyncTime: string | undefined,
@@ -450,9 +453,8 @@ function mergeLivroCaixaFromCloud(
 ): LivroCaixaLancamento[] {
   const cloudFiltered = cloudItems.filter((l) => !excluidosIds.has(l.id));
   const localFiltered = localCoop.filter((l) => !excluidosIds.has(l.id));
-  const coopId = localFiltered[0]?.cooperativaId ?? cloudFiltered[0]?.cooperativaId;
   const lastroCoop = (peekStaffGestaoLastGood()?.livroCaixa ?? []).filter(
-    (l) => (!coopId || l.cooperativaId === coopId) && !excluidosIds.has(l.id)
+    (l) => l.cooperativaId === coopId && !excluidosIds.has(l.id)
   );
   const localComLastro = (() => {
     const map = new Map<string, LivroCaixaLancamento>();
@@ -876,7 +878,9 @@ export function mergeContratosIntoData(data: AppData, cloud: ContratosSyncPayloa
   const mergedExcluidasCoop = mergeInstituicoesExcluidasByNewer(
     (data.instituicoesExcluidas ?? []).filter((e) => e.cooperativaId === coopId),
     cloudExcluidas
-  );
+  ).filter((e) => !cloud.instituicoes.some(
+    (i) => i.id === e.id && Math.max(catalogoUpdatedAtMs(i.updatedAt), catalogoUpdatedAtMs(cloud.updatedAt)) > catalogoUpdatedAtMs(e.deletedAt)
+  ));
   const excluidasIds = new Set(mergedExcluidasCoop.map((e) => e.id));
 
   const localInst = data.instituicoes.filter((i) => i.cooperativaId !== coopId);
@@ -1782,6 +1786,7 @@ export function mergeOperacionalIntoData(
             !dominioFornecido("livroCaixa") && !replaceLivro
               ? (data.livroCaixa ?? []).filter((l) => l.cooperativaId === coopId)
               : mergeLivroCaixaFromCloud(
+                  coopId,
                   (data.livroCaixa ?? []).filter((l) => l.cooperativaId === coopId),
                   cloudLivro,
                   cloudSyncTime,
@@ -2000,11 +2005,13 @@ export async function pushContratosToCloud(
 
   payload.updatedAt = new Date().toISOString();
   try {
-    await secureApiFetch("/api/cooperativa-sync", {
+    const response = await secureApiFetch("/api/cooperativa-sync", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ cnpj: digits, section: "contratos", payload }),
     });
+    if (!response.ok) return;
+    registrarCatalogoCloudLeitura(cid, payload);
     if (options?.authoritative) {
       markContratosAuthoritativePush(cid);
       saveAbaLastGoodFromData(merged, cid, "contratos");
@@ -2012,6 +2019,31 @@ export async function pushContratosToCloud(
   } catch {
     /* offline */
   }
+}
+
+/** Caminho do caixa: uma consulta e uma gravação, sem reprocessar fichas e mensalidades. */
+export async function pushLivroCaixaToCloud(cnpj: string, coopId: string): Promise<void> {
+  const digits = normalizeCnpj(cnpj);
+  if (digits.length !== 14 || !coopId) throw new Error("Cooperativa inválida para sincronizar o caixa.");
+  return enqueueOperacionalCoordination(digits, async () => {
+    const bundle = await fetchSyncBundle(digits);
+    if (!bundle?.operacional) throw new Error("Não foi possível consultar o Livro Caixa na nuvem.");
+    if (cloudOperacionalRestoreAtivo(bundle.operacional)) throw new Error("Restauração em andamento. Tente novamente em instantes.");
+    const local = getDataOperationalTruth();
+    if (!local.cooperativas.some((c) => c.id === coopId && normalizeCnpj(c.cnpj) === digits)) {
+      throw new Error("O vínculo da cooperativa mudou. Abra novamente o Livro Caixa.");
+    }
+    const payload = prepararLivroCaixaSync(bundle.operacional, local, coopId);
+    const res = await secureApiFetch("/api/cooperativa-sync", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ cnpj: digits, section: "operacional", payload }),
+    });
+    if (!res.ok) {
+      const json = await res.json().catch(() => ({}));
+      throw new Error(json.error ?? "A nuvem não confirmou o lançamento. Tente novamente.");
+    }
+  });
 }
 
 export async function pushOperacionalToCloud(
@@ -2022,6 +2054,7 @@ export async function pushOperacionalToCloud(
     authoritative?: boolean;
     skipOperationalResetPush?: boolean;
     forceOperacionalPush?: boolean;
+    throwOnError?: boolean;
     /** Evita N POST /api/cooperados antes do operacional (conferência / notas). */
     skipBulkCooperadosCloudPush?: boolean;
   }
@@ -2056,6 +2089,7 @@ export async function pushOperacionalToCloudInternal(
     authoritative?: boolean;
     skipOperationalResetPush?: boolean;
     forceOperacionalPush?: boolean;
+    throwOnError?: boolean;
     skipBulkCooperadosCloudPush?: boolean;
   }
 ): Promise<void> {
@@ -2070,9 +2104,11 @@ export async function pushOperacionalToCloudInternal(
 
   let bundle: Awaited<ReturnType<typeof fetchSyncBundle>> | null = await fetchSyncBundle(digits);
   if (cloudOperacionalRestoreAtivo(bundle?.operacional) && !options?.forceOperacionalPush) {
+    if (options?.throwOnError) throw new Error("Atualização dos dados em andamento. Tente salvar a cota novamente em instantes.");
     return;
   }
   if (!bundle?.operacional && !options?.forceOperacionalPush) {
+    if (options?.throwOnError) throw new Error("Não foi possível consultar os dados na nuvem para salvar a cota.");
     return;
   }
 
@@ -2140,24 +2176,16 @@ export async function pushOperacionalToCloudInternal(
 
   // Após awaits dos cooperados, reler de novo e remontar payload se o responsável
   // salvou algo nesse intervalo — evita last-write-wins com blob antigo.
+  if (bundle?.operacional) {
+    bundle = await fetchSyncBundle(digits);
+    if (bundle?.operacional && cloudCooperados.length === 0) {
+      cloudCooperados = (await fetchCooperadosFromCloud(digits)).cooperados;
+    }
+  }
   const afterPushCoop = aplicarPrestacoesContasExcluidas(readPushData());
   let dataForPayload = afterPushCoop;
   if (bundle?.operacional) {
-    bundle = await fetchSyncBundle(digits);
-    if (bundle?.operacional) {
-      if (cloudCooperados.length === 0) {
-        cloudCooperados = (await fetchCooperadosFromCloud(digits)).cooperados;
-      }
-      const voteMerged = mergeOperacionalIntoData(afterPushCoop, bundle.operacional, cid, cloudCooperados);
-      dataForPayload = {
-        ...afterPushCoop,
-        votacaoPautas: voteMerged.votacaoPautas,
-        votacaoVotos: voteMerged.votacaoVotos,
-      };
-      saveDataSafe(dataForPayload);
-    }
-  }
-  if (bundle?.operacional) {
+    const voteMerged = mergeOperacionalIntoData(afterPushCoop, bundle.operacional, cid, cloudCooperados);
     const cloudPag = (bundle.operacional.pagamentosCooperado ?? []).map((p) => ({
       ...p,
       cooperativaId: cid,
@@ -2165,6 +2193,8 @@ export async function pushOperacionalToCloudInternal(
     const localPag = dataForPayload.pagamentosCooperado.filter((p) => p.cooperativaId === cid);
     dataForPayload = {
       ...dataForPayload,
+      votacaoPautas: voteMerged.votacaoPautas,
+      votacaoVotos: voteMerged.votacaoVotos,
       pagamentosCooperado: [
         ...dataForPayload.pagamentosCooperado.filter((p) => p.cooperativaId !== cid),
         ...mergePagamentosCooperadoFromCloud(localPag, cloudPag),
@@ -2245,17 +2275,18 @@ export async function pushOperacionalToCloudInternal(
         json.code ?? "",
         json.error ?? res.statusText
       );
+      if (options?.throwOnError) throw new Error(json.error ?? "Não foi possível salvar na nuvem. Tente novamente.");
       return;
     }
     lastOperacionalPushFingerprint.set(pushKey, fingerprint);
-  } catch {
-    /* offline */
+  } catch (error) {
+    if (options?.throwOnError) throw error;
   }
 }
 
-export async function pushCooperativaProfileToCloud(cooperativa: Cooperativa): Promise<void> {
+export async function pushCooperativaProfileToCloud(cooperativa: Cooperativa): Promise<boolean> {
   const cnpj = normalizeCnpj(cooperativa.cnpj);
-  if (cnpj.length !== 14) return;
+  if (cnpj.length !== 14) return false;
   try {
     const patch: Record<string, unknown> = {
       nome: cooperativa.nome,
@@ -2272,13 +2303,14 @@ export async function pushCooperativaProfileToCloud(cooperativa: Cooperativa): P
     if (cooperativa.senhaAreaAdminHash?.trim()) {
       patch.senhaAreaAdminHash = cooperativa.senhaAreaAdminHash.trim();
     }
-    await secureApiFetch(`/api/cooperativas/${cnpj}`, {
+    const response = await secureApiFetch(`/api/cooperativas/${cnpj}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(patch),
     });
+    return response.ok;
   } catch {
-    /* offline */
+    return false;
   }
 }
 
@@ -2294,11 +2326,14 @@ export async function syncContratosFromCloud(
   if (existing) return existing;
 
   const job = (async () => {
-    const bundle = await fetchSyncBundle(digits);
+    const response = await secureApiFetch(`/api/cooperativa-sync?cnpj=${digits}&section=contratos`, { cache: "no-store" });
+    if (!response.ok) return false;
+    const bundle = await response.json() as { contratos?: ContratosSyncPayload | null };
     if (!bundle?.contratos) return false;
     const current = getData();
     const coopId = preferredCoopId || resolveCoopId(current, digits);
     if (!coopId) return false;
+    registrarCatalogoCloudLeitura(coopId, bundle.contratos);
     saveAbaLastGoodFromData(current, coopId, "contratos");
     const merged = reaplicarAbaLastGoodSeRegrediu(
       mergeContratosIntoData(current, bundle.contratos, coopId),
@@ -2500,7 +2535,7 @@ export async function syncOperacionalFromCloud(
 }
 
 export async function syncCooperativaProfileFromCloud(cnpj: string): Promise<boolean> {
-  const cloud = await fetchCooperativaByCnpjFromCloud(cnpj);
+  const cloud = await fetchCooperativaProfileFromCloud(cnpj);
   if (!cloud) return false;
   const current = getData();
   const mergedCoops = mergeCooperativaIntoData(current.cooperativas, cloud);

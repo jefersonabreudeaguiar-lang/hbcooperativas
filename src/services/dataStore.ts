@@ -1,6 +1,7 @@
 "use client";
 
 import { normalizeUserRole, resolveAppUserRole } from "@/permissions";
+import { conferenciaAfterPaint } from "@/lib/conferencia/conferenciaAfterPaint";
 import { resolveMobileCooperadoId } from "@/lib/mobileExperience";
 import type { AppData, AuditAction, User, Cooperado, Cooperativa, PrestacaoContas, UserRole } from "@/types";
 import { emptyInitialData, DEMO_ENTITY_IDS, DEMO_EMAILS, DEMO_CNPJ } from "@/mock/data";
@@ -16,13 +17,13 @@ import {
   preservarStaffGestaoContraWipe,
   primaryStaffGestaoCnpjFromData,
   staffGestaoRiquezaTotal,
+  confirmarStaffGestaoLastGoodCloud,
 } from "@/lib/staff/staffGestaoSnapshotGuard";
 import {
   APP_DATA_STORAGE_KEY,
   isAppDataPersistStorageKey,
   quarantineStaffGestaoPersistCorrupt,
   readAppDataPersistRaw,
-  removeAppDataPersistRaw,
   writeAppDataPersistRaw,
 } from "@/lib/staff/appDataPersistIo";
 import {
@@ -37,7 +38,6 @@ import { isCloudSyncInProgress } from "@/services/cloudSyncProgress";
 import { normalizeCreatorEmail, normalizeAuthEmail } from "@/lib/security/appCreator";
 import {
   CREATOR_ADMIN_EMAIL,
-  CREATOR_ADMIN_PASSWORD,
   ensureCreatorAdminAccount,
 } from "@/services/creatorAdminPasswordReset";
 import {
@@ -114,6 +114,9 @@ let saveBatchPending: AppData | null = null;
 /** U2 — gravação em localStorage adiada durante conferência (evita JSON.stringify síncrono na aprovação). */
 let conferenciaDeferPersistDepth = 0;
 let conferenciaDeferPersistTimer: ReturnType<typeof setTimeout> | null = null;
+type ConferenciaPersistResult = { ok: true } | { ok: false; error: string };
+let conferenciaAfterPaintScheduled = false;
+let conferenciaPersistCallbacks: Array<(result: ConferenciaPersistResult) => void> = [];
 const CONFERENCIA_DEFER_PERSIST_FLUSH_MS = 360;
 let dataRevision = 0;
 let dataWarmScheduled = false;
@@ -437,8 +440,33 @@ function persistConferenciaModalSnapshotWithFallback(
   return saved.ok ? { ok: true } : { ok: false, error: saved.error };
 }
 
-export function endConferenciaModalSaveBatch(): { ok: true } | { ok: false; error: string } {
+export function endConferenciaModalSaveBatch(opts?: {
+  afterPaint?: boolean;
+  onPersist?: (result: { ok: true } | { ok: false; error: string }) => void;
+}): { ok: true } | { ok: false; error: string } {
   endSaveBatch();
+  if (opts?.afterPaint && memoryCache) {
+    // The caller already saved a small recovery checkpoint before mutating.
+    // This success acknowledges scheduling, not durable/cloud confirmation.
+    if (opts.onPersist) conferenciaPersistCallbacks.push(opts.onPersist);
+    if (!conferenciaAfterPaintScheduled) {
+      conferenciaAfterPaintScheduled = true;
+      conferenciaAfterPaint(() => {
+        conferenciaAfterPaintScheduled = false;
+        const callbacks = conferenciaPersistCallbacks;
+        conferenciaPersistCallbacks = [];
+        const snapshot = memoryCache;
+        const result: ConferenciaPersistResult = snapshot
+          ? persistConferenciaModalSnapshotWithFallback(snapshot)
+          : { ok: false, error: "Os dados ainda não estão disponíveis para gravar." };
+        notify();
+        for (const callback of callbacks) {
+          try { callback(result); } catch (error) { console.warn("[conferencia-persist]", error); }
+        }
+      });
+    }
+    return { ok: true };
+  }
   if (isConferenciaDeferLocalPersistActive()) {
     notifyImmediate();
     const flushed = flushConferenciaDeferredLocalPersistSync();
@@ -496,14 +524,6 @@ export async function runWithBatchedSaveAsync(
 const STORAGE_FULL_MESSAGE =
   "Armazenamento do navegador cheio. Com internet, tente lançar de novo — o app remove fotos antigas já salvas na nuvem para liberar espaço.";
 
-const LOCAL_KEYS_PRESERVE = new Set([
-  STORAGE_KEY,
-  SESSION_KEY,
-  DEMO_PURGED_KEY,
-  "coopeagriplla_access_token",
-  "coopeagriplla_cloud_bootstrap",
-]);
-
 function persistRoleFromSession(): string | undefined {
   try {
     return getSession()?.role;
@@ -512,53 +532,21 @@ function persistRoleFromSession(): string | undefined {
   }
 }
 
-/** Libera quota removendo caches auxiliares antes de gravar o operacional. */
-function pruneAuxiliaryLocalStorage(): void {
-  if (typeof localStorage === "undefined") return;
-  const keys: string[] = [];
-  for (let i = 0; i < localStorage.length; i++) {
-    const key = localStorage.key(i);
-    if (key && !LOCAL_KEYS_PRESERVE.has(key) && !isAppDataPersistStorageKey(key)) keys.push(key);
-  }
-  for (const key of keys) {
-    try {
-      localStorage.removeItem(key);
-    } catch {
-      /* ignore */
-    }
-  }
-}
-
+/** Uma falha de quota nunca apaga a base anterior nem filas pendentes. */
 function writeStoragePayload(serialized: string): boolean {
-  if (writeAppDataPersistRaw(serialized)) return true;
-  try {
-    removeAppDataPersistRaw();
-    if (writeAppDataPersistRaw(serialized)) return true;
-  } catch (e) {
-    if (!isStorageQuotaError(e)) return false;
-  }
-  pruneAuxiliaryLocalStorage();
-  try {
-    removeAppDataPersistRaw();
-    return writeAppDataPersistRaw(serialized);
-  } catch {
-    return false;
-  }
+  return writeAppDataPersistRaw(serialized);
 }
 
-function buildPersistCandidates(data: AppData): AppData[] {
+function* buildPersistCandidates(data: AppData): Generator<AppData> {
   const role = persistRoleFromSession();
   const stripped = stripBinaryForPersist(data, { role });
+  yield stripped;
   const nivel1 = liberarEspacoArmazenamento(stripped, 1);
+  yield nivel1;
   const nivel2 = liberarEspacoArmazenamento(stripped, 2);
-  const emergencia = buildSnapshotEmergenciaPersistencia(data, role);
-  return [
-    stripped,
-    nivel1,
-    nivel2,
-    { ...nivel2, auditLog: nivel2.auditLog.slice(0, 15) },
-    emergencia,
-  ];
+  yield nivel2;
+  yield { ...nivel2, auditLog: nivel2.auditLog.slice(0, 15) };
+  yield buildSnapshotEmergenciaPersistencia(data, role);
 }
 
 function persistDataToStorage(
@@ -568,12 +556,12 @@ function persistDataToStorage(
   if (typeof window === "undefined") return { ok: true };
 
   const previousCache = memoryCache;
-  const candidates = buildPersistCandidates(data);
-
-  for (let i = 0; i < candidates.length; i++) {
-    const candidate = candidates[i];
+  let previousAttempt: string | undefined;
+  for (const candidate of buildPersistCandidates(data)) {
     try {
       const serialized = JSON.stringify(candidate);
+      if (serialized === previousAttempt) continue;
+      previousAttempt = serialized;
       if (serialized === lastPersistedSerialized) {
         memoryCache = candidate;
         return { ok: true };
@@ -874,7 +862,7 @@ function scheduleAutomaticTasksIfNeeded(data: AppData): AppData {
 function cooperadoMobileDeferPreloadParse(opts?: {
   userInitiated?: boolean;
 }): boolean {
-  if (!opts?.userInitiated) return false;
+  if (!opts?.userInitiated) return readCooperadoSessionLite()?.role === "cooperado";
   const session = readCooperadoSessionLite();
   return Boolean(session?.role === "cooperado" && cooperadoGaMobileViewportAtivoLite());
 }
@@ -899,17 +887,20 @@ export function preloadAppData(opts?: {
     }
   };
 
-  if (opts?.eager) {
+  if (opts?.eager && !cooperadoMobileDeferPreloadParse(opts)) {
     run();
     return;
   }
 
   if (cooperadoMobileDeferPreloadParse(opts)) {
-    if (typeof requestIdleCallback !== "undefined") {
-      requestIdleCallback(run, { timeout: 1_500 });
-    } else {
-      window.setTimeout(run, 400);
-    }
+    const scheduleIdle = () => {
+      if (typeof requestIdleCallback !== "undefined") {
+        requestIdleCallback(run, { timeout: 1_500 });
+      } else {
+        window.setTimeout(run, 400);
+      }
+    };
+    window.requestAnimationFrame(() => window.requestAnimationFrame(scheduleIdle));
     return;
   }
 
@@ -1065,6 +1056,11 @@ function shouldPreserveConferenciaInProgressTruth(): boolean {
   return isConferenciaDeferLocalPersistActive() || saveBatchDepth > 0;
 }
 
+/** Entry waits for existing writes; it must not reset an active batch or discard its data. */
+export function staffEntradaEscritaOcupada(): boolean {
+  return shouldPreserveConferenciaInProgressTruth();
+}
+
 function applyConferenciaInProgressTruthIfNeeded(data: AppData): AppData {
   if (!memoryCache || !shouldPreserveConferenciaInProgressTruth()) return data;
   return preserveConferenciaInProgressOperationalTruth(data, memoryCache);
@@ -1098,6 +1094,38 @@ export function saveDataSafe(data: AppData): { ok: true } | { ok: false; error: 
   }
 
   return persistDataToStorage(data);
+}
+
+/** Only the full staff entry read may replace an obsolete count-based fallback. No cloud write. */
+export function saveStaffEntradaCloud(data: AppData, cnpj: string): { ok: true } | { ok: false; error: string } {
+  if (isConferenciaDeferLocalPersistActive()) return { ok: false, error: 'Aguarde a conclusão da conferência e tente novamente.' };
+  if (saveBatchDepth > 0) return { ok: false, error: 'Uma atualização anterior ainda está terminando neste navegador. Aguarde alguns segundos e tente novamente.' };
+  const saved = persistDataToStorage(data, { skipNotify: true });
+  if (saved.ok) {
+    if (getSession()?.role !== 'contador') confirmarStaffGestaoLastGoodCloud(getData(), cnpj);
+    notify();
+  }
+  return saved;
+}
+
+/** A consulta contábil aplica apenas à conta ainda ativa e não depende da cota do navegador. */
+export function aplicarEntradaContadorEmMemoria(
+  data: AppData, cnpj: string, userId: string,
+): boolean {
+  let session: Omit<User, "password"> | null;
+  try {
+    const raw = localStorage.getItem(SESSION_KEY);
+    session = raw ? JSON.parse(raw) : null;
+  } catch {
+    return false;
+  }
+  if (session?.role !== "contador" || session.active === false || session.id !== userId ||
+      normalizeCnpj(session.cooperativaCnpj ?? "") !== cnpj) return false;
+  const previous = memoryCache ?? emptyInitialData;
+  memoryCache = data;
+  touchAppDataDomains(inferAppDataDomainsTouched(previous, data), { persist: false });
+  notify();
+  return true;
 }
 
 /** Dados em memória sem view de push pós-conferência (fila/UI não reexibe nota já conferida). */
@@ -1479,23 +1507,10 @@ function prepareDataForLogin(): AppData {
   return data;
 }
 
-/** Login direto do criador em /admin — valida hash local, nuvem em segundo plano. */
-export async function loginCreatorAdminPortal(
-  email: string,
-  password: string
-): Promise<User | null> {
-  if (typeof window === "undefined") return null;
+/** Portal administrativo usa a mesma autenticação validada pelo servidor. */
+export async function loginCreatorAdminPortal(email: string, password: string): Promise<User | null> {
   if (normalizeCreatorEmail(email) !== normalizeCreatorEmail(CREATOR_ADMIN_EMAIL)) return null;
-
-  const data = prepareDataForLogin();
-  const user = findUserByEmail(data, CREATOR_ADMIN_EMAIL);
-  if (!user) return null;
-
-  const hashOk = verifyPasswordSync(password, user.password);
-  const plainOk = password === CREATOR_ADMIN_PASSWORD;
-  if (!hashOk && !plainOk) return null;
-
-  return await finishLoginSession(user, data, password);
+  return login(email, password);
 }
 
 const CLOUD_BOOTSTRAP_ROLES: UserRole[] = ["cooperado", "responsavel", "tesoureiro", "admin", "contador", "parceiro"];
@@ -1632,6 +1647,22 @@ export async function login(email: string, password: string): Promise<User | nul
 
   const cloud = await loginViaCloudApi(email, password);
   if (cloud) {
+    // O cookie já foi validado pelo servidor. A entrada do cooperado não depende
+    // de reler/migrar/persistir o operacional inteiro (inclusive fotos) no login.
+    if (normalizeUserRole(cloud.user.role) === "cooperado") {
+      const user: User = {
+        ...cloud.user,
+        email: normalizeCreatorEmail(cloud.user.email),
+        role: "cooperado",
+        password: "",
+        active: true,
+      };
+      const { password: _, ...session } = user;
+      persistSession(session);
+      setActiveCloudProfile(userToCloudProfile(session));
+      clearCloudBootstrapCredentials();
+      return user;
+    }
     if (normalizeUserRole(cloud.user.role) === "parceiro") {
       return loginParceiroViaNuvem(cloud.user, password);
     }
@@ -1644,6 +1675,7 @@ export async function login(email: string, password: string): Promise<User | nul
     return await finishLoginSession(bootstrapped, getData(), password);
   }
 
+  if (process.env.NODE_ENV === "production" && normalizeCreatorEmail(email) === normalizeCreatorEmail(CREATOR_ADMIN_EMAIL)) return null;
   const cloudErr = getLastCloudSyncError();
   if (cloudErr && !/indispon|503|configurad/i.test(cloudErr)) {
     return null;
@@ -1825,7 +1857,7 @@ export async function lookupCooperativaByCnpjAsync(
     if (cloud) {
       updateData((d) => ({
         ...d,
-        cooperativas: mergeCooperativaIntoData(d.cooperativas, cloud),
+        cooperativas: mergeCooperativaIntoData(d.cooperativas, cloud, true),
       }));
     }
 
@@ -1929,7 +1961,7 @@ export async function registerCooperado(input: RegisterCooperadoInput): Promise<
     if (cloud) {
       updateData((d) => ({
         ...d,
-        cooperativas: mergeCooperativaIntoData(d.cooperativas, cloud),
+        cooperativas: mergeCooperativaIntoData(d.cooperativas, cloud, true),
       }));
       cooperativa = cloud;
     }

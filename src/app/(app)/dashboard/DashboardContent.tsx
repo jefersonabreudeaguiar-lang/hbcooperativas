@@ -36,9 +36,11 @@ import { useCooperadoInicioAberturaQuiescenceActive } from "@/hooks/useCooperado
 import { peekStaffGestaoLastGood } from "@/lib/staff/staffGestaoSnapshotGuard";
 import {
   staffGestaoAppDataParaPainel,
+  escolherStaffGestaoSnapshotParaLeitura,
   staffGestaoPainelDataRevisionToken,
 } from "@/lib/staff/staffGestaoPainelLeitura";
 import { useAuth } from "@/modules/auth/AuthProvider";
+import { ExtratoAnualInicio } from "@/components/cooperado/ExtratoAnualInicio";
 import { evaluateResponsavelPainelAbertura } from "@/lib/responsavel/responsavelPainelContrato";
 import { cooperadoSessaoNuncaPainelGestaoMobile } from "@/lib/responsavel/responsavelIdentidade";
 import { canAccessPainelResponsavelSession } from "@/lib/security/responsavelPanelAccess";
@@ -71,11 +73,6 @@ const CooperadoHbCreditResumoCard = dynamic(
     import("@/components/hb-credit/CooperadoHbCreditResumoCard").then(
       (m) => m.CooperadoHbCreditResumoCard
     ),
-  { ssr: false, loading: () => null }
-);
-const ContaCoopFilaCloudPanel = dynamic(
-  () =>
-    import("@/components/hb-credit/ContaCoopFilaCloudPanel").then((m) => m.ContaCoopFilaCloudPanel),
   { ssr: false, loading: () => null }
 );
 import { useHbCreditEnabled } from "@/hooks/useHbCreditEnabled";
@@ -230,9 +227,13 @@ function EnviarFotoEntregaInicioCard({ onEnviar }: { onEnviar: () => void }) {
 
 function CooperadoDashboard() {
   const { user } = useAuth();
+  const cnpj = normalizeCnpj(user?.cooperativaCnpj ?? "");
+  const avisoExtrato = user?.role === "cooperado" && cnpj.length === 14
+    ? <ExtratoAnualInicio key={`${cnpj}:${user.id}`} cnpj={cnpj} /> : null;
   if (user && shouldRenderCooperadoJefersonRebuildShell("inicio", user)) {
     return (
       <CooperadoInicioSafeRoot>
+        {avisoExtrato}
         <CooperadoJefersonRebuildTabCorpo tab="inicio" user={user} />
       </CooperadoInicioSafeRoot>
     );
@@ -240,11 +241,12 @@ function CooperadoDashboard() {
   if (user && isCooperadoJefersonRebuildInicioAtivo(user)) {
     return (
       <CooperadoInicioSafeRoot>
+        {avisoExtrato}
         <CooperadoJefersonRebuildInicioPage user={user} />
       </CooperadoInicioSafeRoot>
     );
   }
-  return <CooperadoDashboardMain />;
+  return <>{avisoExtrato}<CooperadoDashboardMain /></>;
 }
 
 function CooperadoDashboardMain() {
@@ -861,6 +863,8 @@ function AdminDashboard() {
 
   const adminStatsWorker = isRqlAdminStatsWorkerEnabled();
   const [workerHeavy, setWorkerHeavy] = useState<{
+    coopId: string;
+    revision: number;
     stats: AdminDashboardStats;
     fila: FilaDoDiaItem[];
   } | null>(null);
@@ -868,7 +872,7 @@ function AdminDashboard() {
   const quickStats = useMemo(() => {
     if (!meta || deferredRevision == null || deferredRevision < 0) return null;
     try {
-      const d = staffGestaoAppDataParaPainel(meta.coopId || undefined);
+      const d = escolherStaffGestaoSnapshotParaLeitura(meta.coopId || undefined);
       if (!d) return null;
       return getAdminStatsCached(d, meta.coopId || undefined, { skipValoresAPagar: true });
     } catch {
@@ -876,37 +880,25 @@ function AdminDashboard() {
     }
   }, [deferredRevision, meta?.coopId]);
 
-  const heavy = useMemo(() => {
-    if (adminStatsWorker || !meta || deferredRevision == null || deferredRevision < 0) {
-      return null;
-    }
-    try {
-      const d = staffGestaoAppDataParaPainel(meta.coopId || undefined);
-      if (!d) return null;
-      const coopScope = meta.coopId || undefined;
-      return {
-        stats: getAdminStatsCached(d, coopScope),
-        fila: getFilaDoDiaCached(d, coopScope, meta.mes),
-      };
-    } catch {
-      return null;
-    }
-  }, [adminStatsWorker, deferredRevision, meta?.coopId, meta?.mes]);
-
   useEffect(() => {
-    if (!adminStatsWorker || !meta || deferredRevision == null || deferredRevision < 0) {
+    if (!meta || deferredRevision == null || deferredRevision < 0) {
       setWorkerHeavy(null);
       return;
     }
     let cancelled = false;
+    const timer = window.setTimeout(() => {
     try {
       const d = staffGestaoAppDataParaPainel(meta.coopId || undefined);
       if (!d) return;
       const coopScope = meta.coopId || undefined;
       const fila = getFilaDoDiaCached(d, coopScope, meta.mes);
+      if (!adminStatsWorker) {
+        setWorkerHeavy({ coopId: meta.coopId, revision: deferredRevision, stats: getAdminStatsCached(d, coopScope), fila });
+        return;
+      }
       void requestAdminStatsFromWorker(d, coopScope, undefined, deferredRevision)
         .then((stats) => {
-          if (!cancelled) setWorkerHeavy({ stats, fila });
+          if (!cancelled) setWorkerHeavy({ coopId: meta.coopId, revision: deferredRevision, stats, fila });
         })
         .catch(() => {
           /* totais ficam em “…” */
@@ -914,19 +906,23 @@ function AdminDashboard() {
     } catch {
       /* Início sem fila/totais — não tela branca */
     }
+    }, 250);
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
   }, [adminStatsWorker, deferredRevision, meta?.coopId, meta?.mes]);
 
   if (!navUser || !meta) return <PageSkeleton />;
 
   const { coopNome, mes, instalacao, assinatura, cnpj, coopId } = meta;
-  const statsComValores = workerHeavy?.stats ?? heavy?.stats;
+  const currentHeavy = workerHeavy?.coopId === coopId && workerHeavy.revision === deferredRevision
+    ? workerHeavy : null;
+  const statsComValores = currentHeavy?.stats;
   const stats = statsComValores ?? quickStats;
-  const fila = workerHeavy?.fila ?? heavy?.fila ?? [];
+  const fila = currentHeavy?.fila ?? [];
   const totaisFinanceirosPendentes =
-    adminStatsWorker ? !workerHeavy?.stats : !statsComValores && Boolean(quickStats);
+    adminStatsWorker ? !statsComValores : !statsComValores && Boolean(quickStats);
 
   const primeiroDiaOpts = {
     role: navUser.role,
@@ -1064,7 +1060,7 @@ function AdminDashboard() {
         </Link>
       )}
 
-      {heavy ? (
+      {currentHeavy ? (
         <FilaDoDiaPanel items={fila} />
       ) : (
         <div className="rounded-2xl border border-gray-200 bg-gray-50 p-6 animate-pulse min-h-[8rem]" aria-busy="true" />
@@ -1088,7 +1084,6 @@ function AdminDashboard() {
         </Link>
       )}
 
-      {creditFlag.enabled && cnpj.length === 14 && <ContaCoopFilaCloudPanel cnpj={cnpj} />}
 
       {stats ? (
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -1126,6 +1121,10 @@ function AdminDashboard() {
 export default function DashboardPage() {
   const { user, accountUser } = useAuth();
   const authSubject = accountUser ?? user;
+  const contadorRouter = useRouter();
+  useEffect(() => {
+    if (authSubject?.role === 'contador' && authSubject.active !== false) contadorRouter.replace('/contador/dashboard');
+  }, [authSubject?.role, authSubject?.active, contadorRouter]);
   const dataReady = useAppDataReady();
   const instantResume =
     isCooperadoInstantResumeEnabled() &&

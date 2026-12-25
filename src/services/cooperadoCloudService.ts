@@ -6,6 +6,7 @@ import type {
 } from "@/types";
 import { findCooperativaByCnpj, getCooperativaById, normalizeCnpj } from "@/utils/cooperativa";
 import { resolverNomeCooperadoGestao } from "@/lib/cooperado/cooperadoNomeOperacional";
+import { nomeCooperadoSnapshotUtilizavel } from '@/lib/cooperado/nomeCooperadoValido';
 import { notaPertenceCooperativa } from "@/utils/fotoEntrega";
 
 export { resolverNomeCooperadoGestao } from "@/lib/cooperado/cooperadoNomeOperacional";
@@ -311,6 +312,7 @@ export function mergeCloudCooperadosIntoData(
       const merged: Cooperado = {
         ...local,
         ...cn,
+        comunidade: cloudMaisRecente ? cn.comunidade ?? local.comunidade : local.comunidade ?? cn.comunidade,
         id,
         cooperativaId: coop.id,
         chavePix,
@@ -374,15 +376,21 @@ export function mergeCloudCooperadosIntoData(
 }
 
 export async function fetchCooperadosFromCloud(
-  cnpj: string
+  cnpj: string,
+  options?: { confirmarCompleta?: boolean }
 ): Promise<{ ok: boolean; cooperados: Cooperado[] }> {
   const digits = normalizeCnpj(cnpj);
   if (digits.length !== 14) return { ok: false, cooperados: [] };
 
   try {
-    const res = await secureApiFetch(`/api/cooperados?cnpj=${digits}`, { cache: "no-store" });
+    const qs = new URLSearchParams({ cnpj: digits });
+    if (options?.confirmarCompleta) qs.set("confirmarCompleta", "1");
+    const res = await secureApiFetch(`/api/cooperados?${qs}`, { cache: "no-store" });
     if (!res.ok) return { ok: false, cooperados: [] };
     const json = await res.json().catch(() => ({}));
+    if (options?.confirmarCompleta && (json.complete !== true || !Array.isArray(json.cooperados))) {
+      return { ok: false, cooperados: [] };
+    }
     return { ok: true, cooperados: (json.cooperados ?? []) as Cooperado[] };
   } catch {
     return { ok: false, cooperados: [] };
@@ -645,8 +653,31 @@ export function resolverCooperadoParaPagamento(
   return candidatos.find((c) => c.id === canonico) ?? candidatos[0];
 }
 
-/** Unifica ID local quando o cooperado veio de outro aparelho (nome/CPF). */
+let resolutionBatch: WeakMap<AppData, Map<string, string>> | null = null;
+
+/** Cache só durante uma leitura síncrona. Não sobrevive a alterações ou sessões. */
+export function withCooperadoResolutionBatch<T>(read: () => T): T {
+  if (resolutionBatch) return read();
+  resolutionBatch = new WeakMap();
+  try { return read(); } finally { resolutionBatch = null; }
+}
+
 export function resolverCooperadoIdCanonico(
+  data: AppData, cooperadoId: string, cooperativaId?: string, nomeFallback?: string,
+): string {
+  if (!resolutionBatch) return resolverCooperadoIdCanonicoSemCache(data, cooperadoId, cooperativaId, nomeFallback);
+  let cache = resolutionBatch.get(data);
+  if (!cache) { cache = new Map(); resolutionBatch.set(data, cache); }
+  const key = JSON.stringify([cooperadoId, cooperativaId, nomeFallback]);
+  const cached = cache.get(key);
+  if (cached !== undefined) return cached;
+  const resolved = resolverCooperadoIdCanonicoSemCache(data, cooperadoId, cooperativaId, nomeFallback);
+  cache.set(key, resolved);
+  return resolved;
+}
+
+/** Unifica ID local quando o cooperado veio de outro aparelho (nome/CPF). */
+function resolverCooperadoIdCanonicoSemCache(
   data: AppData,
   cooperadoId: string,
   cooperativaId?: string,
@@ -719,13 +750,13 @@ export function getCooperadoNomeResolvido(
 ): string {
   if (!cooperativaId) {
     const coop = data.cooperados.find((c) => c.id === cooperadoId);
-    if (coop?.nomeCompleto?.trim()) return coop.nomeCompleto.trim();
+    if (nomeCooperadoSnapshotUtilizavel(coop?.nomeCompleto)) return nomeCooperadoSnapshotUtilizavel(coop?.nomeCompleto)!;
     return resolverNomeCooperadoGestao(data, cooperadoId, coop?.cooperativaId ?? "") || "Desconhecido";
   }
 
   const canonico = resolverCooperadoIdCanonico(data, cooperadoId, cooperativaId);
-  const coop = data.cooperados.find((c) => c.id === canonico);
-  if (coop?.nomeCompleto?.trim()) return coop.nomeCompleto.trim();
+  const coop = data.cooperados.find((c) => c.id === canonico && c.cooperativaId === cooperativaId);
+  if (nomeCooperadoSnapshotUtilizavel(coop?.nomeCompleto)) return nomeCooperadoSnapshotUtilizavel(coop?.nomeCompleto)!;
 
   const nomeCanonico = resolverNomeCooperadoGestao(data, canonico, cooperativaId);
   if (nomeCanonico) return nomeCanonico;

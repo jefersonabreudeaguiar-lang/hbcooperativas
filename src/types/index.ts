@@ -367,6 +367,10 @@ export interface FichaCorridaDesconto {
   tipo: "cooperativa" | "mensalidade" | "cota" | "manual" | "credito_avulso" | "conta_coop";
   motivo: string;
   valor: number;
+  origem?: "hb_creditos" | "debito_avulso" | "credito_avulso";
+  referenciaId?: string;
+  hbTransactionId?: string;
+  dataLancamento?: string;
 }
 
 /** Participante na divisão de uma entrega entre cooperados. */
@@ -480,6 +484,8 @@ export interface ArquivoMensalCooperado {
   descontoAvulsoMotivo?: string;
   /** Responsável confirma pagamento da cota de ingresso. */
   cotaIngressoPaga?: boolean;
+  /** Data da alteração explícita da cota, independente de outras edições do arquivo. */
+  cotaIngressoUpdatedAt?: string;
   /** Compras HB Créditos sincronizadas da nuvem — abatem do valor líquido a receber. */
   contaCoopDescontos?: Array<{
     motivo: string;
@@ -937,6 +943,8 @@ export interface FechamentoSnapshot {
 }
 
 export interface AppData {
+  /** Fila local de comunicados. A resposta de um envio antigo não apaga edições novas. */
+  comunicadosPublicacaoPendente?: Record<string, { token: string; ids: string[] }>;
   cooperativas: Cooperativa[];
   users: User[];
   cooperados: Cooperado[];

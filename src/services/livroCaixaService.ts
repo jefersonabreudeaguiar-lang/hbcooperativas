@@ -9,9 +9,10 @@ import type {
   PagamentoCooperadoRegistro,
   User,
 } from "@/types";
-import { CONTA_COOP_DESCONTO_SPLIT } from "@/config/contaCoopEconomia";
 import { round2 } from "@/utils/calculations";
 import { formatMesReferencia, getCurrentMesReferencia } from "@/utils/format";
+import { isLancamentoManualEditavel, ORIGENS_LANCAMENTO_MANUAL } from "@/lib/livro-caixa/lancamentoManual";
+export { isLancamentoManualEditavel } from "@/lib/livro-caixa/lancamentoManual";
 
 export interface ResumoLivroCaixa {
   saldo: number;
@@ -168,7 +169,17 @@ export function alocarSequenciaEvento(
   let next = ensureControleAnualLivroCaixa(data, cooperativaId);
   const controle = getControleAnualLivroCaixa(next, cooperativaId)!;
   const anoLivro = controle.anoLivro;
-  const numeroSequencia = controle.proximoSequencia;
+  // A restored/merged control can be older than the ledger rows it accompanies.
+  // Existing rows are evidence of numbers already used; never renumber history.
+  const maiorUtilizado = (next.livroCaixa ?? []).reduce((max, linha) => {
+    if (linha.cooperativaId !== cooperativaId || (linha.anoSequencia ?? anoLivro) !== anoLivro) return max;
+    const n = linha.numeroSequencia;
+    return n != null && Number.isSafeInteger(n) && n > max ? n : max;
+  }, 0);
+  const reservado = Number.isSafeInteger(controle.proximoSequencia) && controle.proximoSequencia > 0
+    ? controle.proximoSequencia : 1;
+  const numeroSequencia = Math.max(reservado, maiorUtilizado + 1);
+  if (!Number.isSafeInteger(numeroSequencia + 1)) throw new Error("A sequência do livro caixa excedeu o limite permitido.");
   const grupoEventoId = `evt_lc_${cooperativaId}_${anoLivro}_${numeroSequencia}_${Date.now()}`;
   const atualizado: LivroCaixaControleAnual = {
     ...controle,
@@ -244,7 +255,13 @@ function ctxFromPagamentoExistente(data: AppData, pagamentoId: string): Sequenci
 }
 
 export function lancamentosLivroCaixa(data: AppData, cooperativaId: string, mesReferencia?: string): LivroCaixaLancamento[] {
-  let items = (data.livroCaixa ?? []).filter((l) => l.cooperativaId === cooperativaId);
+  const excluidos = new Set((data.livroCaixaExcluidos ?? [])
+    .filter(e => !e.cooperativaId || e.cooperativaId === cooperativaId)
+    .map(e => e.id));
+  let items = (data.livroCaixa ?? []).filter(l =>
+    l.cooperativaId === cooperativaId && l.origem !== "hb_app_repasse" &&
+    !(excluidos.has(l.id) && isLancamentoManualEditavel(l))
+  );
   if (mesReferencia) {
     items = items.filter((l) => lancamentoVisivelNoMesReferencia(data, l, mesReferencia));
   }
@@ -267,10 +284,9 @@ export function findLancamentosPorSequencia(
 ): LivroCaixaLancamento[] {
   const controle = getControleAnualLivroCaixa(data, cooperativaId);
   const ano = anoSequencia ?? controle?.anoLivro ?? new Date().getFullYear();
-  return (data.livroCaixa ?? [])
+  return lancamentosLivroCaixa(data, cooperativaId)
     .filter(
       (l) =>
-        l.cooperativaId === cooperativaId &&
         l.numeroSequencia === numeroSequencia &&
         (l.anoSequencia == null || l.anoSequencia === ano)
     )
@@ -406,6 +422,7 @@ export function criarLancamentoManual(
   valor: number,
   historico: string,
   opts?: {
+    id?: string;
     data?: string;
     origem?: LivroCaixaOrigem;
     origemCadastroId?: string;
@@ -413,13 +430,20 @@ export function criarLancamentoManual(
     responsavel?: string;
   }
 ): AppData {
+  if (!Number.isFinite(valor) || valor <= 0 || !historico.trim()) return data;
+  if (opts?.id && (
+    (data.livroCaixa ?? []).some(l => l.cooperativaId === cooperativaId && l.id === opts.id) ||
+    (data.livroCaixaExcluidos ?? []).some(e => (!e.cooperativaId || e.cooperativaId === cooperativaId) && e.id === opts.id)
+  )) return data;
   const dataLanc = opts?.data ?? new Date().toISOString().split("T")[0];
   const origemCadastroId = opts?.origemCadastroId?.trim() || undefined;
   const origem =
     origemCadastroId
       ? "origem_cadastrada"
       : (opts?.origem ?? (tipo === "credito" ? "credito_avulso" : "debito_avulso"));
+  if (!ORIGENS_LANCAMENTO_MANUAL.includes(origem)) return data;
   return appendLivroCaixaLancamento(data, {
+    ...(opts?.id ? { id: opts.id } : {}),
     cooperativaId,
     data: dataLanc,
     mesReferencia: mesFromData(dataLanc),
@@ -543,7 +567,9 @@ export function montarHistoricoPagamentoCooperadoCaixa(
     pagamento.mesesReferencia?.length
       ? pagamento.mesesReferencia.map((m) => formatMesReferencia(m)).join(", ")
       : formatMesReferencia(pagamento.mesReferencia);
-  const fichas = (data.fichaCorrida ?? []).filter((f) => pagamento.fichaIds.includes(f.id));
+  const fichas = (data.fichaCorrida ?? []).filter((f) =>
+    (pagamento.fichaIds ?? []).includes(f.id) || (pagamento.notaPedidoIds ?? []).includes(f.notaPedidoId)
+  );
   const resumoEntrega =
     fichas.length === 1
       ? fichas[0].descricao?.trim()
@@ -697,34 +723,6 @@ export function lancarMensalidadeNoCaixa(data: AppData, mensalidade: Mensalidade
     historico: `Mensalidade (PIX) ${cooperado?.nomeCompleto ?? ""} · ${mensalidade.mesReferencia}`,
     origem: "mensalidade",
     origemId: `mens_caixa_${mensalidade.id}`,
-  });
-}
-
-export function lancarRepasseHbContaCoopNoCaixa(
-  data: AppData,
-  input: {
-    cooperativaId: string;
-    mesReferencia: string;
-    valorReais: number;
-    origemId: string;
-    responsavel?: string;
-    paidAt?: string;
-  }
-): AppData {
-  const dataLanc = (input.paidAt ?? new Date().toISOString()).split("T")[0];
-  const [ano, mesNum] = input.mesReferencia.split("-");
-  const mesCurto = mesNum && ano ? `${mesNum.padStart(2, "0")}/${ano}` : input.mesReferencia;
-  return appendLivroCaixaLancamento(data, {
-    cooperativaId: input.cooperativaId,
-    data: dataLanc,
-    mesReferencia: input.mesReferencia,
-    tipo: "debito",
-    valor: round2(input.valorReais),
-    historico: `Repasse HB · taxa HB Créditos ${CONTA_COOP_DESCONTO_SPLIT.appPercent}% · ${mesCurto}`,
-    origem: "hb_app_repasse",
-    origemId: input.origemId,
-    categoria: "HB Créditos",
-    responsavel: input.responsavel,
   });
 }
 
@@ -905,9 +903,9 @@ export function auditarLivroCaixaContabilCooperativa(data: AppData, cooperativaI
 
 export function mesesLivroCaixa(data: AppData, cooperativaId: string): string[] {
   const set = new Set(
-    (data.livroCaixa ?? []).filter((l) => l.cooperativaId === cooperativaId).map((l) => l.mesReferencia)
+    lancamentosLivroCaixa(data, cooperativaId).map((l) => l.mesReferencia)
   );
-  for (const l of (data.livroCaixa ?? []).filter((x) => x.cooperativaId === cooperativaId)) {
+  for (const l of lancamentosLivroCaixa(data, cooperativaId)) {
     if (l.data.length >= 7) set.add(l.data.slice(0, 7));
   }
   for (const p of data.pagamentosCooperado) {
@@ -924,7 +922,7 @@ export function mesesLivroCaixa(data: AppData, cooperativaId: string): string[] 
 /** Primeira data com movimento (lançamento ou PIX confirmado) — período padrão da planilha. */
 export function dataInicioMovimentoLivroCaixa(data: AppData, cooperativaId: string): string {
   const datas: string[] = [];
-  for (const l of (data.livroCaixa ?? []).filter((x) => x.cooperativaId === cooperativaId)) {
+  for (const l of lancamentosLivroCaixa(data, cooperativaId)) {
     if (l.data) datas.push(l.data);
   }
   for (const p of data.pagamentosCooperado) {
@@ -936,26 +934,18 @@ export function dataInicioMovimentoLivroCaixa(data: AppData, cooperativaId: stri
   return `${getCurrentMesReferencia()}-01`;
 }
 
+/** null significa que o histórico ainda não chegou; não fixar um mês vazio no primeiro frame. */
+export function inicioPeriodoLivroCaixaComHistorico(data: AppData, cooperativaId: string): string | null {
+  const temMovimento = lancamentosLivroCaixa(data, cooperativaId).length > 0 ||
+    data.pagamentosCooperado.some((p) => p.cooperativaId === cooperativaId && p.status === "confirmado");
+  return temMovimento ? dataInicioMovimentoLivroCaixa(data, cooperativaId) : null;
+}
+
 export function mesReferenciaInicialLivroCaixa(data: AppData, cooperativaId: string): string {
   for (const m of mesesLivroCaixa(data, cooperativaId)) {
     if (lancamentosLivroCaixa(data, cooperativaId, m).length > 0) return m;
   }
   return getCurrentMesReferencia();
-}
-
-const ORIGENS_LANCAMENTO_MANUAL: LivroCaixaOrigem[] = [
-  "manual",
-  "credito_avulso",
-  "debito_avulso",
-  "pnae",
-  "prestacao_contas",
-  "origem_cadastrada",
-  "outro",
-];
-
-export function isLancamentoManualEditavel(l: LivroCaixaLancamento): boolean {
-  if (l.origemId?.trim()) return false;
-  return ORIGENS_LANCAMENTO_MANUAL.includes(l.origem);
 }
 
 export function isLancamentoSemSequenciaLegado(l: LivroCaixaLancamento): boolean {
@@ -982,6 +972,7 @@ export function atualizarLancamentoManual(
   const idx = (data.livroCaixa ?? []).findIndex((l) => l.id === lancamentoId && l.cooperativaId === cooperativaId);
   if (idx < 0) return data;
   const cur = data.livroCaixa![idx];
+  if (!Number.isFinite(patch.valor) || patch.valor <= 0 || !patch.historico.trim()) return data;
   if (!isLancamentoManualEditavel(cur)) return data;
 
   const dataLanc = patch.data ?? cur.data;
@@ -1011,15 +1002,23 @@ export function atualizarLancamentoManual(
   return { ...data, livroCaixa };
 }
 
-export function excluirLancamentoLivroCaixa(data: AppData, cooperativaId: string, lancamentoId: string): AppData {
-  const alvo = (data.livroCaixa ?? []).find((l) => l.id === lancamentoId && l.cooperativaId === cooperativaId);
+export function excluirLancamentoLivroCaixa(
+  data: AppData,
+  cooperativaId: string,
+  lancamentoId: string,
+  lancamentoExibido?: LivroCaixaLancamento
+): AppData {
+  // A UI pode estar lendo o lastro enquanto a memória já recebeu uma exclusão da nuvem.
+  const atual = (data.livroCaixa ?? []).find((l) => l.id === lancamentoId && l.cooperativaId === cooperativaId);
+  const alvo = atual ?? (lancamentoExibido?.id === lancamentoId && lancamentoExibido.cooperativaId === cooperativaId
+    ? lancamentoExibido : undefined);
   if (!alvo || !podeExcluirLancamentoLivroCaixa(alvo)) return data;
   const excluidoEm = new Date().toISOString();
   return {
     ...data,
-    livroCaixa: (data.livroCaixa ?? []).filter((l) => l.id !== lancamentoId),
+    livroCaixa: (data.livroCaixa ?? []).filter((l) => l.id !== lancamentoId || l.cooperativaId !== cooperativaId),
     livroCaixaExcluidos: [
-      ...(data.livroCaixaExcluidos ?? []).filter((e) => e.id !== lancamentoId),
+      ...(data.livroCaixaExcluidos ?? []).filter((e) => e.id !== lancamentoId || (e.cooperativaId && e.cooperativaId !== cooperativaId)),
       { id: lancamentoId, cooperativaId, excluidoEm },
     ],
   };

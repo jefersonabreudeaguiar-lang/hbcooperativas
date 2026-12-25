@@ -322,16 +322,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [accountUser?.id, accountUser?.role, accountUser?.cooperadoId, accountUser?.mobileCooperadoId, loading, refresh]);
 
   const login = async (email: string, password: string) => {
-    setLoading(true);
+    // O formulário mantém seu estado de envio; loading é do bootstrap da sessão.
+    // Ocultar a árvore pública aqui fazia a tentativa parecer uma tela em branco.
     const result = await doLogin(email, password);
     if (result) {
-      const sessionNow = getSession();
+      const cooperadoLogin = normalizeUserRole(result.role) === "cooperado";
+      const sessionNow = cooperadoLogin ? readCooperadoSessionLite() : getSession();
       const safeUserEarly = enrichAccountSession(
         sessionNow ??
           (() => {
             const { password: _, ...u } = result;
             return u;
-          })()
+          })(),
+        { skipAppData: cooperadoLogin }
       );
       const jwtRoleEarly = normalizeUserRole(sessionNow?.role ?? result.role);
       if (jwtRoleEarly === "cooperado") {
@@ -413,8 +416,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           persistirInicioCardValorReceberCooperado(safeUser);
         }
       }
-      const redirectTo =
-        role === "parceiro" ? "/mercado-parceiro" : resolveAppHomePath(role, "/dashboard");
+      const redirectTo = role === "contador"
+        ? "/contador/dashboard"
+        : resolveAppHomePath(role, role === "parceiro" ? "/mercado-parceiro" : "/dashboard");
       if (typeof window !== "undefined") {
         if (
           role === "cooperado" &&

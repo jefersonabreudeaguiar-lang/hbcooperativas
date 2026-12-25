@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import dynamic from "next/dynamic";
-import { useMemo, useState, useEffect, useCallback } from "react";
+import { useMemo, useState, useEffect, useCallback, useRef } from "react";
 import { useSearchParams } from "next/navigation";
 import { QrCode, XCircle, Wallet, CheckCircle2, FileDown, PenLine, BookOpen, CreditCard, History, Users, ChevronDown, Pencil, RefreshCw, Eye } from "lucide-react";
 import { useAppDataSelectorForDomainsWhenActive } from "@/hooks/useAppData";
@@ -11,6 +11,7 @@ import type { AppDataNotifyDomain } from "@/lib/performance/appDataDomainNotify"
 import { isAppDataWarm } from "@/services/dataStore";
 import { useCooperadoTabPanelActive } from "@/hooks/useCooperadoTabPanelActive";
 import { useCooperadoFinanceiroUiSnapshot } from "@/hooks/useCooperadoFinanceiroUiSnapshot";
+import { useCooperadoFinanceiroRemotoState } from "@/hooks/useCooperadoFinanceiroRemoto";
 import { useCooperadoMessengerReadModelRevision } from "@/hooks/useCooperadoMessengerReadModelRevision";
 import { useCooperadoDormantAppData } from "@/hooks/useCooperadoDormantAppData";
 import {
@@ -50,6 +51,8 @@ import { peekStaffGestaoLastGood } from "@/lib/staff/staffGestaoSnapshotGuard";
 import { useAuth } from "@/modules/auth/AuthProvider";
 import { shouldRenderCooperadoJefersonRebuildShell } from "@/lib/cooperado/cooperadoJefersonRebuildPilot";
 import { CooperadoJefersonRebuildTabCorpo } from "@/components/cooperado/CooperadoJefersonRebuildTabCorpo";
+import { CooperadoItensEntregues, CooperadoPagamentosResumo } from "@/components/cooperado/CooperadoPagamentosResumo";
+import { escolherItensFichaExibicao, projetarQuitacaoRemotaNasFichas } from "@/lib/cooperado/cooperadoFichaItensCache";
 import { getInstituicoesCatalogo } from "@/services/catalogoContratosService";
 import {
   resumoFromPagamento,
@@ -79,12 +82,11 @@ import {
   bicCentralGetResumoPagamentoExibicao,
   bicCentralGetValorExibicaoCooperado,
 } from "@/services/bicLeituraCentralFicha";
-import { listarPagamentosAguardandoAssinatura, listarPagamentosReciboAguardandoVerificacao } from "@/services/filaDoDiaService";
+import { buildFichaCorridaStaffQueues } from "@/lib/responsavel/fichaCorridaStaffQueues";
 import {
   appDataParaPagarCooperadosResponsavel,
   cooperadoTemNotaConferidaSemPix,
   listarMesesNotaConferidaSemPix,
-  listCooperadosPagamentoPendenteResponsavel,
 } from "@/services/responsavelPainelIndex";
 import {
   cooperativaCnpjDigitsFromAppData,
@@ -92,7 +94,7 @@ import {
   responsavelBadgeFilaPagarCount,
   responsavelFichaAppDataDomains,
 } from "@/lib/responsavel/responsavelGestaoLeitura";
-import { listCooperadosComFichaNoMes, getCooperadoNomeResolvido, resolverCooperadoParaPagamento, listCooperadosDaCooperativa } from "@/services/cooperadoCloudService";
+import { getCooperadoNomeResolvido, resolverCooperadoParaPagamento, listCooperadosDaCooperativa } from "@/services/cooperadoCloudService";
 import { resolveCooperativaCnpj, patchNotaPedidoInCloud } from "@/services/notaPedidoCloudService";
 import { useSyncContaCoopValorReceberPilot } from "@/hooks/useSyncContaCoopValorReceberPilot";
 import { useContaCoopDescontosRevisionWhenLive } from "@/hooks/useContaCoopDescontosRevision";
@@ -288,6 +290,11 @@ function FichaCorridaPageInner() {
   const ready = useEnsureAppDataWarm();
   const tabActive = useCooperadoTabPanelActive("/ficha-corrida");
   const { user, isCooperado, cooperadoId, check, coopId: coopIdPerm } = usePermissions();
+  const financeiroConsulta = useCooperadoFinanceiroRemotoState({
+    active: tabActive && isCooperado, requireFreshOnActivation: true, userId: user?.id, cooperadoId,
+    cooperativaId: coopIdPerm ?? user?.cooperativaId,
+  });
+  const financeiroRemoto = financeiroConsulta.data;
   const fichaAppDataDomains = useMemo(
     (): AppDataNotifyDomain[] => responsavelFichaAppDataDomains(isCooperado),
     [isCooperado]
@@ -571,6 +578,7 @@ function FichaCorridaPageInner() {
   /** Uma leitura BIC/paridade por revisão — cooperado mobile. */
   const paridadeCooperadoMobile = useMemo(() => {
     if (!tabActive || !isCooperado || !cooperadoId) return null;
+    if (financeiroRemoto) return financeiroRemoto.paridade;
     const readParidade = (d: NonNullable<typeof data>) =>
       cooperadoLeituraFinanceiraExibicao(d, cooperadoId, coopId, {
         apresentacaoConsolidada: apresentacaoFinanceiroUi,
@@ -625,6 +633,7 @@ function FichaCorridaPageInner() {
     fichaResumoSnap,
     apresentacaoFinanceiroUi,
     appDataWarmTick,
+    financeiroRemoto,
   ]);
 
   const mesEmAberto = useMemo(() => {
@@ -739,25 +748,14 @@ function FichaCorridaPageInner() {
     return [...set].sort().reverse();
   }, [data]);
 
-  const cooperadosComFicha = useMemo(() => {
-    if (!data || !coopId) return [];
-    return listCooperadosComFichaNoMes(data, coopId, mesAtivo);
-  }, [data, coopId, mesAtivo]);
-
-  const cooperadosParaPagar = useMemo(() => {
-    if (!data || !coopId) return [];
-    return listCooperadosPagamentoPendenteResponsavel(data, coopId);
-  }, [data, coopId]);
-
-  const pagamentosAguardandoAssinatura = useMemo(() => {
-    if (!data || !coopId) return [];
-    return listarPagamentosAguardandoAssinatura(data, coopId);
-  }, [data, coopId]);
-
-  const pagamentosAguardandoVerificacao = useMemo(() => {
-    if (!data || !coopId) return [];
-    return listarPagamentosReciboAguardandoVerificacao(data, coopId);
-  }, [data, coopId]);
+  const {
+    cooperadosComFicha,
+    cooperadosParaPagar,
+    pagamentosAguardandoAssinatura,
+    pagamentosAguardandoVerificacao,
+  } = useMemo(() => buildFichaCorridaStaffQueues({
+    active: tabActive, isCooperado, data, cooperativaId: coopId, mes: mesAtivo,
+  }), [tabActive, isCooperado, data, coopId, mesAtivo]);
 
   const coopCnpjDigits = useMemo(
     () => cooperativaCnpjDigitsFromAppData(data, coopId),
@@ -1056,10 +1054,15 @@ function FichaCorridaPageInner() {
     [user, isCooperado, pushOperacional]
   );
 
+  const [cotaSaving, setCotaSaving] = useState(false);
+  const [cotaError, setCotaError] = useState("");
+  const cotaSavingRef = useRef(false);
   const confirmarCotaIngressoPaga = useCallback(() => {
+    if (cotaSavingRef.current) return;
     if (!user || !cooperadoSelecionadoId || !coopId || isCooperado) return;
     if (!check("ficha_corrida", "edit")) return;
-    if (getStatusCotaCooperado(getData(), cooperadoSelecionadoId, mesAtivo) === "paga") return;
+    if (getStatusCotaCooperado(getData(), cooperadoSelecionadoId, mesAtivo) === "paga" && !cotaError) return;
+    cotaSavingRef.current = true; setCotaSaving(true); setCotaError("");
 
     const next = updateData((d) =>
       addAuditEntry(setCotaIngressoCooperado(d, cooperadoSelecionadoId, coopId, mesAtivo, true), {
@@ -1073,25 +1076,32 @@ function FichaCorridaPageInner() {
     );
 
     void (async () => {
-      const cnpj = await resolveCooperativaCnpj(next, coopId, user);
-      if (cnpj) await pushOperacionalToCloud(cnpj, next, coopId, { authoritative: true });
+      try {
+        const cnpj = await resolveCooperativaCnpj(next, coopId, user);
+        if (!cnpj) throw new Error("Não foi possível identificar a cooperativa para salvar a cota.");
+        await pushOperacionalToCloud(cnpj, next, coopId, { authoritative: true, throwOnError: true, skipBulkCooperadosCloudPush: true });
+      } catch (e) { setCotaError(e instanceof Error ? e.message : "Não foi possível salvar a cota na nuvem."); }
+      finally { cotaSavingRef.current = false; setCotaSaving(false); }
     })();
-  }, [user, cooperadoSelecionadoId, coopId, isCooperado, mesAtivo, check]);
+  }, [user, cooperadoSelecionadoId, coopId, isCooperado, mesAtivo, check, cotaError]);
+
+  useEffect(() => { const timer = window.setTimeout(() => setCotaError(""), 0); return () => window.clearTimeout(timer); }, [cooperadoSelecionadoId, mesAtivo]);
 
   const blocoCotaIngressoResponsavel =
     !isCooperado && cooperadoSelecionadoId && check("ficha_corrida", "edit") ? (
       <div className="flex flex-wrap items-center gap-3 mb-4">
+        {cotaError && <div className="w-full text-sm text-red-700" role="alert">{cotaError}<Button size="sm" variant="secondary" className="ml-2" onClick={confirmarCotaIngressoPaga} disabled={cotaSaving}>Tentar salvar novamente</Button></div>}
         {statusCota === "paga" ? (
           <span className="inline-flex items-center gap-1 text-sm font-medium text-green-700 bg-green-50 px-3 py-1 rounded-full">
-            <CheckCircle2 size={14} /> Cota paga · {formatMesReferencia(mesAtivo)}
+            <CheckCircle2 size={14} /> {cotaSaving ? "Salvando cota…" : cotaError ? "Cota pendente de sincronização" : "Cota paga"} · {formatMesReferencia(mesAtivo)}
           </span>
         ) : (
           <>
             <span className="inline-flex items-center gap-1 text-sm font-bold text-red-600 bg-red-50 px-3 py-1 rounded-full border border-red-200">
               Cota não paga · {formatMesReferencia(mesAtivo)}
             </span>
-            <Button size="sm" variant="secondary" onClick={confirmarCotaIngressoPaga}>
-              Confirmar cota paga
+            <Button size="sm" variant="secondary" onClick={confirmarCotaIngressoPaga} disabled={cotaSaving}>
+              {cotaSaving ? "Salvando cota…" : "Confirmar cota paga"}
             </Button>
           </>
         )}
@@ -1127,9 +1137,9 @@ function FichaCorridaPageInner() {
   ]);
 
   const cooperadosParaDivisao = useMemo(() => {
-    if (!data || !coopId || !cooperadoSelecionadoId) return [];
+    if (!tabActive || isCooperado || !data || !coopId || !cooperadoSelecionadoId) return [];
     return listCooperadosDaCooperativa(data, coopId).filter((c) => c.id !== cooperadoSelecionadoId);
-  }, [data, coopId, cooperadoSelecionadoId]);
+  }, [tabActive, isCooperado, data, coopId, cooperadoSelecionadoId]);
 
   const notaDivisaoAtual = useMemo(() => {
     if (!data || !divisaoFicha) return undefined;
@@ -1474,7 +1484,7 @@ function FichaCorridaPageInner() {
       : (resumoExibicao?.valorLiquido ?? financeiroAberto?.valorLiquido ?? 0);
 
   const descontosExtrasResumo = useMemo(() => {
-    if (isCooperado && paridadeCooperadoMobile) {
+    if (isCooperado && !visualizandoHistorico && paridadeCooperadoMobile) {
       return paridadeCooperadoMobile.descontosExtras;
     }
     if (!data || !cooperadoSelecionadoId) return [];
@@ -1530,19 +1540,20 @@ function FichaCorridaPageInner() {
         ? fichaResumoSnap!.itensEntregas!
         : null;
     const comCache = (vivo: ReturnType<typeof agregarItensFichaMes>) =>
-      vivo.itens.length === 0 && cacheEntregas ? cacheEntregas : vivo;
+      escolherItensFichaExibicao(vivo, cacheEntregas, isCooperado && !visualizandoHistorico, Boolean(data));
     if (!data || !cooperadoSelecionadoId) return comCache(resumoItensMes);
     if (!isCooperado && aba === "pagar") return resumoItensPagamento;
     if (isCooperado && !visualizandoHistorico) {
+      const leitura = projetarQuitacaoRemotaNasFichas(data, financeiroRemoto, cooperadoSelecionadoId, coopId ?? "");
       if (mesesFinanceiroCooperado.length > 1) {
         return comCache(
-          agregarItensFichaMeses(data, cooperadoSelecionadoId, mesesFinanceiroCooperado, coopId, {
+          agregarItensFichaMeses(leitura, cooperadoSelecionadoId, mesesFinanceiroCooperado, coopId, {
             apenasPendentes: true,
           })
         );
       }
       return comCache(
-        agregarItensFichaMes(data, cooperadoSelecionadoId, mesAtivo, coopId, {
+        agregarItensFichaMes(leitura, cooperadoSelecionadoId, mesAtivo, coopId, {
           apenasPendentes: true,
         })
       );
@@ -1592,6 +1603,7 @@ function FichaCorridaPageInner() {
     paridadeCooperadoMobile,
     resumoItensMes,
     fichaResumoSnap,
+    financeiroRemoto,
     resumoItensPagamento,
     visualizandoHistorico,
   ]);
@@ -1880,31 +1892,42 @@ function FichaCorridaPageInner() {
         );
         return;
       }
-      clearOperacionalPushFingerprint(cnpj, true);
-      await pushNotasPagasToCloud(
-        cnpj,
-        getResumoPagamentoConsolidadoCooperado(
-          nextData,
-          cooperadoSelecionado.id,
-          mesesPagar,
-          coopId,
-          ajustesPorMes
-        ).notaPedidoIds,
-        nextData
-      );
-      await syncOperacionalFromCloud(cnpj);
-      await refreshContaCoopLimiteFromFicha({
-        cnpj,
-        cooperadoId: cooperadoSelecionado.id,
-        cooperativaId: coopId,
-        cooperadoNome: cooperadoSelecionado.nomeCompleto,
-      }).catch(() => {});
-      requestAppSync();
+      // A API já persistiu pagamento e caixa e executou a reconciliação HB.
+      // Atualizar fotos/notas e recarregar o painel não altera essa confirmação.
       setPagoMsgVariant("success");
       setPagoMsg(
         `Pagamento confirmado! ${formatCurrency(pagamento.valorLiquido)} registrado para ${nomeCooperado.split(" ")[0]}. O recibo já está disponível na ficha.`
       );
-    })();
+      clearOperacionalPushFingerprint(cnpj, true);
+      try {
+        await pushNotasPagasToCloud(
+          cnpj,
+          getResumoPagamentoConsolidadoCooperado(
+            nextData,
+            cooperadoSelecionado.id,
+            mesesPagar,
+            coopId,
+            ajustesPorMes
+          ).notaPedidoIds,
+          nextData
+        );
+        await syncOperacionalFromCloud(cnpj);
+        await refreshContaCoopLimiteFromFicha({
+          cnpj,
+          cooperadoId: cooperadoSelecionado.id,
+          cooperativaId: coopId,
+          cooperadoNome: cooperadoSelecionado.nomeCompleto,
+        }).catch(() => {});
+      } catch {
+        setPagoMsgVariant("success");
+        setPagoMsg("Pagamento confirmado na nuvem. A atualização das entregas neste aparelho está pendente; atualize os dados antes de outro lançamento.");
+      } finally {
+        requestAppSync();
+      }
+    })().catch(() => {
+      setPagoMsgVariant("error");
+      setPagoMsg("Não foi possível confirmar a resposta da nuvem. Atualize os dados e confira o registro antes de tentar novamente, para evitar duplicidade.");
+    });
     setConfirmPagamento(false);
     setAbaMesPagamentoResponsavel(mesPrincipal);
     setAba("pagar");
@@ -2079,6 +2102,11 @@ function FichaCorridaPageInner() {
   const verFotosCooperado = secaoCooperadoAberta && abaSecaoCooperado === "fotos";
   const verEntregasCooperado = verResumoCooperado || verFichaCooperado;
 
+  if (isCooperado && !financeiroRemoto) {
+    return <div><PageHeader title="Financeiro" subtitle="Conferindo os valores atualizados na nuvem" />
+      {financeiroConsulta.error ? <div role="alert" className="rounded-xl border bg-white p-6"><p>{financeiroConsulta.error}</p><Button onClick={financeiroConsulta.retry} className="mt-4">Tentar novamente</Button></div> : <FinanceiroTabSkeleton />}
+    </div>;
+  }
   if (!data) {
     if (isCooperado) {
       return (
@@ -2087,9 +2115,20 @@ function FichaCorridaPageInner() {
             title="Financeiro"
             subtitle="Mês em aberto com valores pendentes — meses pagos ficam nas abas ao lado"
           />
+          {financeiroRemoto && <CooperadoPagamentosResumo financeiro={financeiroRemoto} />}
+          {financeiroRemoto ? <Card title="Resumo financeiro">
+            <ResumoDescontosMes
+              valorBruto={financeiroRemoto.paridade.resumo.valorBruto}
+              descontoCooperativa={financeiroRemoto.paridade.resumo.descontoCooperativa}
+              descontoPadraoPct={0}
+              valorEntregas={financeiroRemoto.paridade.resumo.valorEntregas}
+              descontosExtras={financeiroRemoto.paridade.descontosExtras}
+              totalLiquido={financeiroRemoto.paridade.valorLiquido}
+            />
+          </Card> :
           <p className="text-sm text-gray-600 bg-white border border-gray-200 rounded-2xl px-4 py-6">
             Buscando a ficha em aberto da cooperativa…
-          </p>
+          </p>}
         </div>
       );
     }
@@ -2100,8 +2139,8 @@ function FichaCorridaPageInner() {
   const resumoFichaAberto = paridadeCooperadoMobile?.resumo ?? resumoExibicao;
   const descontosFichaAberto = paridadeCooperadoMobile?.descontosExtras ?? descontosExtrasResumo;
   const totalEmAbertoFicha =
-    (paridadeCooperadoMobile?.valorLiquido ?? 0) > 0.005
-      ? paridadeCooperadoMobile!.valorLiquido
+    paridadeCooperadoMobile != null
+      ? paridadeCooperadoMobile.valorLiquido
       : (valorReceberConsolidado?.valor ?? resumoFichaAberto?.valorLiquido ?? 0);
 
   const pixOk = cooperadoSelecionado && !cooperadoPrecisaCadastrarPix(cooperadoSelecionado.chavePix, cooperadoSelecionado.pixValido);
@@ -2121,6 +2160,8 @@ function FichaCorridaPageInner() {
             : "Ficha consolidada das entregas; na aba Pagar fica o valor e o PIX"
         }
       />
+
+      {isCooperado && financeiroRemoto && <CooperadoPagamentosResumo financeiro={financeiroRemoto} mostrarItens={verResumoCooperado} />}
 
       {pagoMsg && (
         <AlertBanner variant={pagoMsgVariant} className="mb-4" onDismiss={() => setPagoMsg("")}>
@@ -2220,6 +2261,11 @@ function FichaCorridaPageInner() {
       {secaoCooperadoAberta && (
         <CooperadoFinanceiroSecoesNav value={abaSecaoCooperado} onChange={setAbaSecaoCooperado} />
       )}
+      {secaoCooperadoAberta && verFichaCooperado && financeiroRemoto && (
+        <section aria-label="Total de itens entregues" className="mb-4 space-y-3">
+          <CooperadoItensEntregues financeiro={financeiroRemoto} />
+        </section>
+      )}
 
       {isCooperado &&
         !visualizandoHistorico &&
@@ -2263,7 +2309,7 @@ function FichaCorridaPageInner() {
         )}
 
       {verCreditosCooperado && cooperadoSelecionadoId && coopCnpjResumo && !exibirPagamento && (
-        <Card title="Compras no HB Créditos" className="mb-6">
+        <Card title="HB Créditos pendentes" className="mb-6">
           <HistoricoHbCreditosResumo
             cnpj={coopCnpjResumo}
             cooperadoId={cooperadoSelecionadoId}
@@ -2271,6 +2317,8 @@ function FichaCorridaPageInner() {
             valorEntregas={resumoExibicao?.valorEntregas ?? 0}
             descontosExtras={descontosExtrasResumo}
             variant="cooperado"
+            somentePendentes
+            pagamentosRevision={financeiroRemoto?.fetchedAt}
           />
         </Card>
       )}
@@ -2303,9 +2351,7 @@ function FichaCorridaPageInner() {
             className={`px-4 py-2.5 text-sm font-medium border-b-2 -mb-px flex items-center gap-2 ${aba === "pagar" ? "border-green-600 text-green-700" : "border-transparent text-gray-500 hover:text-gray-700"}`}
           >
             <CreditCard size={16} /> Pagar
-            {(cooperadosParaPagar.length > 0 ||
-              pagamentosAguardandoAssinatura.length > 0 ||
-              pagamentosAguardandoVerificacao.length > 0) && (
+            {totalBadgeFilaPagar > 0 && (
               <span className="bg-amber-500 text-white text-xs font-bold px-1.5 py-0.5 rounded-full">
                 {totalBadgeFilaPagar}
               </span>
@@ -2354,7 +2400,7 @@ function FichaCorridaPageInner() {
 
           {pagamentosAguardandoAssinatura.length > 0 && (
             <Card
-              title={`Falta assinar (${pagamentosAguardandoAssinatura.length})`}
+              title={`Pagamento registrado — falta assinar recibo (${pagamentosAguardandoAssinatura.length})`}
               className="border-violet-200"
             >
               <p className="text-sm text-gray-600 mb-3">
@@ -2405,7 +2451,7 @@ function FichaCorridaPageInner() {
           )}
 
           {pagamentosAguardandoVerificacao.length > 0 && (
-            <Card title={`Verificar recibo (${pagamentosAguardandoVerificacao.length})`} className="border-emerald-200">
+            <Card title={`Já pago — conferir recibo (${pagamentosAguardandoVerificacao.length})`} className="border-emerald-200">
               <p className="text-sm text-gray-600 mb-3">
                 O cooperado já assinou. Confira o recibo e marque como verificado.
               </p>
@@ -2721,7 +2767,7 @@ function FichaCorridaPageInner() {
           {verEntregasCooperado && <Card
             title={
               isCooperado
-                ? "Resumo de entregas por itens"
+                ? visualizandoHistorico ? "Histórico de entregas por itens" : "Entregas em aberto por itens"
                 : `Resumo das entregas · ${
                     mesesPendentesPagamento.length > 1
                       ? formatMesesReferenciaRotulo(mesesPendentesPagamento)
@@ -2730,7 +2776,9 @@ function FichaCorridaPageInner() {
             }
             className="mb-6"
           >
-            <TabelaResumoItens itens={resumoItensExibicao.itens} entregas={resumoItensExibicao.entregas} />
+            {isCooperado && !visualizandoHistorico && resumoItensExibicao.entregas === 0 ? (
+              <p className="text-sm text-gray-600">Nenhuma entrega pendente de pagamento. As entregas quitadas permanecem no histórico.</p>
+            ) : <TabelaResumoItens itens={resumoItensExibicao.itens} entregas={resumoItensExibicao.entregas} />}
             {fichasPendentesMes.some((f) => f.divisaoEntrega && f.divisaoEntrega.participantes.length > 1) && (
               <div className="mt-4 space-y-2">
                 {fichasPendentesMes
@@ -2762,7 +2810,7 @@ function FichaCorridaPageInner() {
           {isCooperado ? (
             <>
               {verCreditosCooperado && cooperadoSelecionadoId && coopCnpjResumo && (
-                <Card title="Compras no HB Créditos" className="mb-6">
+                <Card title="HB Créditos pendentes" className="mb-6">
                   <HistoricoHbCreditosResumo
                     cnpj={coopCnpjResumo}
                     cooperadoId={cooperadoSelecionadoId}
@@ -2770,6 +2818,8 @@ function FichaCorridaPageInner() {
                     valorEntregas={resumoExibicao?.valorEntregas ?? 0}
                     descontosExtras={descontosExtrasResumo}
                     variant="cooperado"
+                    somentePendentes
+                    pagamentosRevision={financeiroRemoto?.fetchedAt}
                   />
                 </Card>
               )}

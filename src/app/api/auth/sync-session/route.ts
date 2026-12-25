@@ -65,23 +65,7 @@ export async function POST(request: Request) {
   if (existing) {
     const user = await verifyAppUserPassword(supabase, email, password);
     if (user) {
-      const synced = await upsertAppUserWithRoleRepair(supabase, {
-        id: user.id,
-        email: user.email,
-        password,
-        name: name || user.name,
-        role: user.role,
-        cooperativaId: user.cooperativa_id ?? undefined,
-        cooperadoId: user.cooperado_id ?? undefined,
-        cooperativaCnpj: user.cooperativa_cnpj ?? undefined,
-        funcao: user.funcao ?? undefined,
-        responsavelPrincipal: user.responsavel_principal === true,
-        modoAcesso: user.modo_acesso ?? "total",
-        permissoesExtras: user.permissoes_extras ?? undefined,
-        permissoesNegadas: user.permissoes_negadas ?? undefined,
-        active: user.active,
-      });
-      const finalUser = synced ?? user;
+      const finalUser = user;
 
       await logSecurityEvent(supabase, {
         action: "auth.sync_session",
@@ -136,6 +120,7 @@ export async function POST(request: Request) {
   }
 
   const created = await upsertAppUserWithRoleRepair(supabase, {
+    createOnly: true,
     id,
     email,
     password,

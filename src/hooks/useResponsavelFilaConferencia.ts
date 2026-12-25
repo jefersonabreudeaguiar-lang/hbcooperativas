@@ -23,7 +23,6 @@ import {
 import {
   buildPendentesEstaveisConferencia,
   fundirFilaConferirComLastro,
-  lastroContagemFila,
 } from "@/utils/filaConferenciaSticky";
 
 /**
@@ -149,14 +148,10 @@ export function useResponsavelFilaConferencia(
     return agruparPendentesPorCooperado(data, pendentesEstaveis, coopId);
   }, [pendentesEstaveis, coopId, filaDetalhada]);
 
-  const lastFilaEstavelCountRef = useRef(0);
   if (filaDetalhada && subscribeFila) {
     lastEstaveisRef.current = pendentesEstaveis;
   }
-  if (filaDetalhada) lastFilaEstavelCountRef.current = pendentesEstaveis.length;
-  const filaNavCount = filaDetalhada
-    ? pendentesEstaveis.length
-    : lastroContagemFila(filaBadgeCount, lastFilaEstavelCountRef.current);
+  const filaNavCount = filaDetalhada ? pendentesEstaveis.length : filaBadgeCount;
 
   const touchNotaNaFilaSticky = useCallback((nota: NotaPedido) => {
     stickyRef.current.ids.add(nota.id);

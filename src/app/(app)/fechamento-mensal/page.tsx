@@ -6,12 +6,13 @@ import { CheckCircle, Lock, FileCheck, Download, Printer, FileText, ShieldCheck 
 import Link from "next/link";
 import { useAppData } from "@/hooks/useAppData";
 import { usePermissions } from "@/hooks/usePermissions";
-import { getUserCooperativaId } from "@/utils/cooperativa";
+import { getUserCooperativaId, normalizeCnpj } from "@/utils/cooperativa";
 import { PageHeader, DataTable } from "@/components/ui/Table";
 import { Button } from "@/components/ui/Button";
 import { Card, StatCard } from "@/components/ui/Card";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { updateData, addAuditEntry } from "@/services/dataStore";
+import { secureApiFetch } from "@/lib/security/clientSession";
 import { requestAppSync } from "@/services/syncRequest";
 import { calcularFechamentoMensal, listMesesComLancamentos } from "@/services/bicLeituraCentralGestao";
 import { calcularFechamentoMensalLive } from "@/services/bicLeituraCentralGestao";
@@ -33,6 +34,7 @@ export default function FechamentoMensalPage() {
   const { check, user } = usePermissions();
   const searchParams = useSearchParams();
   const coopId = user && data ? getUserCooperativaId(user, data) : undefined;
+  const cnpj = normalizeCnpj(data?.cooperativas.find((coop) => coop.id === coopId)?.cnpj ?? "");
   const [selectedMes, setSelectedMes] = useState(getCurrentMesReferencia());
   const [modalEmissao, setModalEmissao] = useState<"pdf" | "print" | null>(null);
 
@@ -40,6 +42,39 @@ export default function FechamentoMensalPage() {
     const q = searchParams.get("mes");
     if (q) setSelectedMes(q);
   }, [searchParams]);
+
+  const fechamentoUrl = cnpj.length === 14
+    ? `/api/fechamento-mensal?cnpj=${cnpj}&mes=${selectedMes}`
+    : "";
+  const [loadedUrl, setLoadedUrl] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [syncError, setSyncError] = useState("");
+  const [cloudRecord, setCloudRecord] = useState<FechamentoMensal | null>(null);
+
+  useEffect(() => {
+    if (!fechamentoUrl) return;
+    let cancelled = false;
+    setSyncError("");
+    void (async () => {
+      try {
+        const response = await secureApiFetch(fechamentoUrl, { cache: "no-store" });
+        if (!response.ok) throw new Error();
+        const { fechamento } = await response.json() as { fechamento: FechamentoMensal | null };
+        if (cancelled) return;
+        if (fechamento) {
+          updateData((current) => ({
+            ...current,
+            fechamentos: [...current.fechamentos.filter((item) => item.mesReferencia !== fechamento.mesReferencia), fechamento],
+          }));
+        }
+        setCloudRecord(fechamento);
+        setLoadedUrl(fechamentoUrl);
+      } catch {
+        if (!cancelled) setSyncError("Não foi possível carregar o fechamento. Atualize a página para tentar novamente.");
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [fechamentoUrl]);
 
   const meses = useMemo(() => {
     if (!data) return [getCurrentMesReferencia()];
@@ -74,80 +109,58 @@ export default function FechamentoMensalPage() {
     setModalEmissao("print");
   };
 
-  const handleRevisar = () => {
-    const now = new Date().toISOString();
-    updateData((d) => {
-      let updated = { ...d };
-      const fcData: FechamentoMensal = {
-        id: fechamento?.id ?? `fc_${Date.now()}`,
-        mesReferencia: selectedMes,
-        status: "revisado",
-        totalVendas: calculo.totalVendas ?? 0,
-        totalPagamentos: calculo.totalPagamentos ?? 0,
-        totalMensalidades: calculo.totalMensalidades ?? 0,
-        totalCotas: calculo.totalCotas ?? 0,
-        totalDescontos: calculo.totalDescontos ?? 0,
-        saldoCooperativa: calculo.saldoCooperativa ?? 0,
-        revisadoPor: user.name,
-        dataRevisao: now.split("T")[0],
-        bloqueado: false,
-        createdAt: fechamento?.createdAt ?? now,
-        updatedAt: now,
-      };
-      if (fechamento) {
-        updated.fechamentos = d.fechamentos.map((f) => (f.mesReferencia === selectedMes ? fcData : f));
-      } else {
-        updated.fechamentos = [...d.fechamentos, fcData];
-      }
-      return addAuditEntry(updated, {
-        entityType: "fechamento",
-        entityId: fcData.id,
-        action: "editar",
-        userId: user.id,
-        userName: user.name,
-        changes: "Revisado com dados dos lançamentos",
+  const saveFechamento = async (action: "edit" | "approve") => {
+    if (saving || loadedUrl !== fechamentoUrl || !fechamentoUrl) return;
+    const revisao = cloudRecord?.updatedAt;
+    setSyncError("");
+    setSaving(true);
+    try {
+      const response = await secureApiFetch(fechamentoUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(action === "approve" ? { action, revisao } : {
+          action,
+          totais: {
+            totalVendas: calculo.totalVendas ?? 0,
+            totalPagamentos: calculo.totalPagamentos ?? 0,
+            totalMensalidades: calculo.totalMensalidades ?? 0,
+            totalCotas: calculo.totalCotas ?? 0,
+            totalDescontos: calculo.totalDescontos ?? 0,
+            saldoCooperativa: calculo.saldoCooperativa ?? 0,
+          },
+        }),
       });
-    });
-  };
-
-  const handleAprovar = () => {
-    if (!fechamento) return;
-    const now = new Date().toISOString();
-    updateData((d) => {
-      let updated = { ...d };
-      updated.fechamentos = d.fechamentos.map((f) =>
-        f.mesReferencia === selectedMes
-          ? {
-              ...f,
-              status: "aprovado" as const,
-              aprovadoPor: user.name,
-              dataAprovacao: now.split("T")[0],
-              bloqueado: true,
-              updatedAt: now,
-              totalVendas: calculo.totalVendas ?? f.totalVendas,
-              totalPagamentos: calculo.totalPagamentos ?? f.totalPagamentos,
-              totalMensalidades: calculo.totalMensalidades ?? f.totalMensalidades,
-              totalCotas: calculo.totalCotas ?? f.totalCotas,
-              totalDescontos: calculo.totalDescontos ?? f.totalDescontos,
-              saldoCooperativa: calculo.saldoCooperativa ?? f.saldoCooperativa,
-            }
-          : f
-      );
-      updated.financeiro = d.financeiro.map((f) =>
-        f.mesReferencia === selectedMes ? { ...f, status: "aprovado" as const } : f
-      );
-      if (coopId) {
-        updated = capturarSnapshotFechamento(updated, coopId, selectedMes, user);
+      const result = await response.json();
+      if (!response.ok || !result.fechamento) {
+        setSyncError(result.error ?? "Não foi possível salvar o fechamento.");
+        return;
       }
-      return addAuditEntry(updated, {
-        entityType: "fechamento",
-        entityId: fechamento.id,
-        action: "aprovar",
-        userId: user.id,
-        userName: user.name,
+      const record: FechamentoMensal = result.fechamento;
+      const approved = record.status === "aprovado";
+      updateData((current) => {
+        let next = {
+          ...current,
+          fechamentos: [...current.fechamentos.filter((item) => item.mesReferencia !== record.mesReferencia), record],
+        };
+        if (approved && action === "approve") {
+          next.financeiro = next.financeiro.map((item) => item.mesReferencia === record.mesReferencia
+            ? { ...item, status: "aprovado" } : item);
+          if (coopId) next = capturarSnapshotFechamento(next, coopId, record.mesReferencia, user);
+        }
+        return addAuditEntry(next, {
+          entityType: "fechamento", entityId: record.id,
+          action: approved ? "aprovar" : "editar",
+          userId: user.id, userName: user.name,
+          changes: approved ? undefined : "Revisado com dados dos lançamentos",
+        });
       });
-    });
-    requestAppSync();
+      setCloudRecord(record);
+      if (approved) requestAppSync();
+    } catch {
+      setSyncError("Não foi possível confirmar a gravação. Atualize a página e confira o status.");
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -242,6 +255,7 @@ export default function FechamentoMensalPage() {
       </Card>
 
       <Card title="Status do Fechamento" className="mb-6">
+        {syncError && <p role="alert" className="mb-3 text-sm text-red-700">{syncError}</p>}
         <div className="flex items-center justify-between flex-wrap gap-4">
           <div className="flex items-center gap-3 flex-wrap">
             <StatusBadge status={fechamento?.status ?? "rascunho"} />
@@ -259,12 +273,12 @@ export default function FechamentoMensalPage() {
           </div>
           <div className="flex gap-2 flex-wrap">
             {check("fechamento", "edit") && !isBloqueado && (
-              <Button onClick={handleRevisar} variant="secondary">
+              <Button onClick={() => void saveFechamento("edit")} disabled={saving || loadedUrl !== fechamentoUrl} variant="secondary">
                 <FileCheck size={18} /> Revisar e salvar
               </Button>
             )}
-            {check("fechamento", "approve") && fechamento?.status === "revisado" && !isBloqueado && (
-              <Button onClick={handleAprovar} variant="gold">
+            {check("fechamento", "approve") && loadedUrl === fechamentoUrl && cloudRecord?.status === "revisado" && !isBloqueado && (
+              <Button onClick={() => void saveFechamento("approve")} disabled={saving} variant="gold">
                 <CheckCircle size={18} /> Aprovar Fechamento
               </Button>
             )}
