@@ -56,13 +56,13 @@ export default function EsqueciSenhaPage() {
               <h2 className="text-2xl font-bold text-gray-900">Recuperar senha</h2>
             </div>
             <p className="text-sm text-gray-500 mb-6">
-              Informe o e-mail da sua conta de cooperado. Enviaremos um link para redefinir a senha.
+              Informe o e-mail da sua conta. Enviaremos um link para redefinir a senha.
             </p>
 
             {sent ? (
               <div className="space-y-4">
                 <p className="text-sm text-green-800 bg-green-50 border border-green-200 rounded-lg px-4 py-3">
-                  Se o e-mail estiver cadastrado como cooperado, você receberá um link para redefinir a senha.
+                  Se o e-mail estiver vinculado a uma conta elegível, você receberá um link para redefinir a senha.
                   Verifique também a caixa de spam.
                 </p>
                 <Link href="/login" className="inline-flex items-center gap-2 text-green-700 font-medium hover:text-green-800">

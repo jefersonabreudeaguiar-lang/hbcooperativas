@@ -17,7 +17,7 @@ import { findAppUserByEmail, isAppUsersTableReady, logSecurityEvent } from "@/li
 const GENERIC_OK = {
   ok: true,
   message:
-    "Se o e-mail estiver cadastrado como cooperado, você receberá um link para redefinir a senha.",
+    "Se o e-mail estiver vinculado a uma conta elegível, você receberá um link para redefinir a senha.",
 };
 
 export async function POST(request: Request) {
@@ -40,7 +40,7 @@ export async function POST(request: Request) {
   if (!(await isPasswordResetTableReady(supabase))) {
     return NextResponse.json(
       {
-        error: "Recuperação de senha indisponível. Execute APPLY_PASSWORD_RESET.sql no Supabase.",
+        error: "Recuperação de senha temporariamente indisponível.",
         code: "PASSWORD_RESET_TABLE_MISSING",
       },
       { status: 503 }
@@ -50,7 +50,7 @@ export async function POST(request: Request) {
   const ip = clientIp(request);
   const user = await findAppUserByEmail(supabase, email);
 
-  if (user?.active && user.role === "cooperado") {
+  if (user?.active && (user.role === "cooperado" || user.role === "responsavel")) {
     try {
       const token = await createPasswordResetToken(supabase, user.id, ip);
       const resetUrl = `${getAppBaseUrl(request)}/redefinir-senha?token=${encodeURIComponent(token)}`;

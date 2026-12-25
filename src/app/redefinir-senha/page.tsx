@@ -110,7 +110,7 @@ function RedefinirSenhaForm() {
               <KeyRound size={22} className="text-green-700" />
               <h2 className="text-2xl font-bold text-gray-900">Nova senha</h2>
             </div>
-            <p className="text-sm text-gray-500 mb-6">Escolha uma nova senha para acessar sua conta de cooperado.</p>
+            <p className="text-sm text-gray-500 mb-6">Escolha uma nova senha para acessar sua conta.</p>
 
             {checking ? (
               <p className="text-sm text-gray-500 text-center py-6">Validando link…</p>

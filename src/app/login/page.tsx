@@ -11,12 +11,9 @@ import { AppIcon } from "@/components/ui/AppIcon";
 import { Input, Label } from "@/components/ui/Form";
 
 import { PLATFORM_NAME, PLATFORM_TAGLINE } from "@/utils/constants";
-import { AVISO_ACESSO_AUTOMATIZADO_RESUMO } from "@/config/politicaAcessoAutomatizado";
 import { isBicLabEnabledClient } from "@/lib/lab/bicLabGate";
 import { ensureCooperadoLoginSearchParams } from "@/lib/cooperado/cooperadoCanonicalEntryUrl";
 import { markPwaRepairSessionForBuild } from "@/lib/pwa/cooperadoPwaInstallPrepare";
-import { shouldShowBaixarAppInstallPromo } from "@/lib/pwa/baixarAppInstallPromo";
-import { PwaRepararAtalhoPanel } from "@/components/pwa/PwaRepararAtalhoPanel";
 import { dismissCooperadoBootShell } from "@/lib/performance/cooperadoBootShell";
 
 const SEGMENTOS_ATENDIDOS = [
@@ -225,22 +222,10 @@ function LoginForm() {
                 </Link>
               </p>
 
-              {shouldShowBaixarAppInstallPromo() && (
-                <p className="text-center text-sm mt-4">
-                  <Link
-                    href="/baixar-app"
-                    className="inline-flex items-center gap-1.5 font-semibold text-green-800 hover:text-green-950"
-                  >
-                    Baixar aplicativo — Android e iPhone
-                  </Link>
-                </p>
-              )}
-
-              <PwaRepararAtalhoPanel />
-
-              <p className="text-xs text-gray-400 mt-6 text-center leading-relaxed px-2">
-                {AVISO_ACESSO_AUTOMATIZADO_RESUMO}
-              </p>
+              <nav aria-label="Informações legais" className="mt-6 flex flex-wrap justify-center gap-x-5 gap-y-2 text-sm text-green-800">
+                <Link href="/termos-de-uso" className="hover:underline">Termos de uso</Link>
+                <Link href="/privacidade" className="hover:underline">Privacidade</Link>
+              </nav>
             </div>
           </div>
         </div>
