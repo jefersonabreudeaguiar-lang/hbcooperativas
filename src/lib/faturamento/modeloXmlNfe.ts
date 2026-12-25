@@ -20,12 +20,13 @@ export function itensComparaveisDoXml(modelo: ReturnType<typeof lerDocumentoMode
 export function divergenciasXmlAutorizado(
   xml: ReturnType<typeof lerDocumentoModeloNfe>,
   esperado: { ambiente: "1" | "2"; operacao: "entrada" | "saida"; documento: string; totalCentavos: number;
-    itens: Parameters<typeof compararItensXml>[0]; tributos?: { ibsCentavos: number; cbsCentavos: number } | null },
+    itens: Parameters<typeof compararItensXml>[0]; empenho?: string; tributos?: { ibsCentavos: number; cbsCentavos: number } | null },
 ) {
   const divergencias: string[] = [];
   if (xml.ambiente !== esperado.ambiente) divergencias.push("ambiente");
   if (xml.operacao !== esperado.operacao) divergencias.push("operação");
   if (xml.documentoDestino !== esperado.documento) divergencias.push("destinatário");
+  if (esperado.empenho !== undefined && xml.empenho !== esperado.empenho) divergencias.push("empenho");
   if (xml.valorProdutos === null || xml.valorNota === null ||
       Math.round(xml.valorProdutos * 100) !== esperado.totalCentavos ||
       Math.round(xml.valorNota * 100) !== esperado.totalCentavos) divergencias.push("totais");
@@ -108,6 +109,7 @@ export function lerDocumentoModeloNfe(raiz: Element, cnpj: string) {
   const valorNota = icmsTotal && texto(icmsTotal, "vNF");
   const valorProdutos = icmsTotal && texto(icmsTotal, "vProd");
   const dest = filho(info, "dest");
+  const compra = filho(info, "compra");
   const ibsCbsTotal = totais && filho(totais, "IBSCBSTot");
   const ibsTotal = ibsCbsTotal && filho(ibsCbsTotal, "gIBS");
   const cbsTotal = ibsCbsTotal && filho(ibsCbsTotal, "gCBS");
@@ -125,6 +127,7 @@ export function lerDocumentoModeloNfe(raiz: Element, cnpj: string) {
     valorIbs: valorDecimal(ibsTotal && texto(ibsTotal, "vIBS")),
     valorCbs: valorDecimal(cbsTotal && texto(cbsTotal, "vCBS")),
     documentoDestino: dest ? texto(dest, "CNPJ") || texto(dest, "CPF") : "",
+    empenho: compra ? texto(compra, "xNEmp") : "",
     perfilDestino: endereco && dest ? validarPerfilContraParte({
       logradouro: texto(endereco, "xLgr"), numero: texto(endereco, "nro"), bairro: texto(endereco, "xBairro"),
       municipio: texto(endereco, "xMun"), uf: texto(endereco, "UF"), cep: texto(endereco, "CEP"),

@@ -43,6 +43,12 @@ export async function POST(request: Request) {
   }
   const body = await request.json().catch(() => null);
   const { operacao, mes, pessoaId, entregaIds, totalCentavos } = body ?? {};
+  const empenho = typeof body?.empenho === "string" ? body.empenho.trim() : "";
+  if ((body?.empenho !== undefined && typeof body.empenho !== "string") ||
+      empenho.length > 22 || /[\x00-\x1f\x7f]/.test(empenho)) {
+    return responder(400, { mensagem: "Informe um empenho com até 22 caracteres." });
+  }
+  const dadosEmpenho = operacao === "saida" && empenho ? { nota_empenho_compra: empenho } : {};
   const contratoId = body?.contratoId;
   if (contratoId !== undefined && (typeof contratoId !== "string" || !/^[\w-]{1,120}$/.test(contratoId))) {
     return responder(400, { mensagem: "Selecione um contrato válido." });
@@ -151,8 +157,8 @@ export async function POST(request: Request) {
           const cadastro = master ? await obterCredencialHomologacaoFocus(cnpj, master) : null;
           if (!cadastro?.perfilEmitente) throw Error("Confira a UF e o regime no cadastro do emitente na Focus.");
           const perfis = new Map(fiscal.itens.map(item => [item.produtoId, item.perfilFiscal ?? null]));
-          const dadosNfe = montarDadosNfe(cnpj, operacao, cadastro.perfilEmitente, fiscal.contraparte,
-            modelo, rascunho, perfis, dataIsoCooperativa().slice(0, 4), body.condicoes);
+          const dadosNfe = { ...montarDadosNfe(cnpj, operacao, cadastro.perfilEmitente, fiscal.contraparte,
+            modelo, rascunho, perfis, dataIsoCooperativa().slice(0, 4), body.condicoes), ...dadosEmpenho };
           if (producao) {
             const dataEmissao = process.env.HB_FISCAL_PRIMEIRA_NFE_DATA;
             if (!dataEmissao || !Number.isFinite(Date.parse(dataEmissao)) ||
@@ -202,17 +208,23 @@ export async function POST(request: Request) {
     let nomeContraparte: string | undefined;
     let payload: Record<string, unknown> | undefined;
     if (!consultar) {
-      nomeContraparte = (await buscarContraparte(supabase, cnpj, id, operacao, pessoaId))?.nome;
+      const contraparte = await buscarContraparte(supabase, cnpj, id, operacao, pessoaId);
+      nomeContraparte = contraparte?.nome;
       if (!nomeContraparte?.trim()) return responder(409, { mensagem: "Confira o nome no cadastro da cooperativa antes de transmitir." });
+      const documento = contraparte?.documento?.replace(/\D/g, "") ?? "";
+      if (!/^\d{14}$/.test(documento) && !(operacao === "entrada" && /^\d{11}$/.test(documento))) {
+        return responder(409, { mensagem: "Confira o CPF ou CNPJ no cadastro da contraparte antes de transmitir." });
+      }
       const nota = montarNotaPilotoDasEntregas(cnpj, operacao, rascunho);
-      payload = nota;
+      payload = { ...nota, cpf_destinatario: documento.length === 11 ? documento : undefined,
+        cnpj_destinatario: documento.length === 14 ? documento : undefined, ...dadosEmpenho };
       if (body?.usarPerfis === true || exigePerfilNoPiloto(rascunho.entregaIds)) {
         const preparado = await prepararRascunhoComPerfis(supabase, cnpj, id, operacao, pessoaId, mes, rascunho);
         const fiscal = preparado.rascunhoFiscal;
         const produto = fiscal?.itens[0]?.perfilFiscal;
         if (!fiscal || !produto) return responder(409, { mensagem: "Complete os perfis fiscais antes de transmitir com os cadastros." });
         try {
-          payload = aplicarPerfisNaNotaPiloto(nota, fiscal.contraparte, produto);
+          payload = { ...aplicarPerfisNaNotaPiloto(nota, fiscal.contraparte, produto), ...dadosEmpenho };
         } catch (erro) {
           return responder(409, { mensagem: erro instanceof Error ? erro.message : "Revise os perfis fiscais." });
         }

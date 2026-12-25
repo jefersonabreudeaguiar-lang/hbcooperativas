@@ -49,6 +49,7 @@ function xmlModelo(tipo: string, chaveProtocolo = chave) {
           el("IBSCBS", [el("CST", "000"), el("cClassTrib", "000001")])]),
       ]),
       el("total", [el("ICMSTot", [el("vNF", "15198.93"), el("vProd", "15198.80")])]),
+      el("compra", [el("xNEmp", "QA-EMP-2026-001")]),
     ], "NFe" + chave)]),
     el("protNFe", [el("infProt", [el("chNFe", chaveProtocolo), el("cStat", "100")])]),
   ]);
@@ -62,6 +63,7 @@ assert.equal(modeloEntrada.itens[0].cofins, "08");
 assert.equal(modeloEntrada.valorNota, 15198.93);
 assert.equal(modeloEntrada.valorProdutos, 15198.80);
 assert.equal(modeloEntrada.documentoDestino, "12345678900");
+assert.equal(modeloEntrada.empenho, "QA-EMP-2026-001");
 const aboboraXml = { produto: "Abóbora", unidade: "KG", quantidade: 5, precoUnitario: 2, centavos: 1000 };
 assert.deepEqual(compararItensXml([{ ...aboboraXml, produto: "ABOBORA", unidade: "kg" }], [aboboraXml]), []);
 assert.equal(compararItensXml([{ ...aboboraXml, quantidade: 2, precoUnitario: 5 }], [aboboraXml]).length, 2);
@@ -439,6 +441,9 @@ async function testarOperacoesFicticias() {
     const esperado = { ambiente: "2" as const, operacao, documento: dados.documento, totalCentavos: 6250,
       itens: rascunho.itens, tributos: { ibsCentavos: 7, cbsCentavos: 57 } };
     assert.deepEqual(divergenciasXmlAutorizado(modeloSimulado, esperado), []);
+    assert.deepEqual(divergenciasXmlAutorizado(modeloSimulado, { ...esperado, empenho: "QA-EMP-2026-001" }), []);
+    assert.deepEqual(divergenciasXmlAutorizado({ ...modeloSimulado, empenho: "", documentoDestino: "" },
+      { ...esperado, empenho: "QA-EMP-2026-001" }), ["destinatário", "empenho"]);
     assert.deepEqual(divergenciasXmlAutorizado({ ...modeloSimulado, valorIbs: 0.06, valorCbs: null }, esperado), ["IBS", "CBS"]);
     assert.deepEqual(compararItensXml(rascunho.itens, linhasXml), []);
     const divergentes = linhasXml.map(item => item.produto === "Couve" ? { ...item, unidade: "KG" } : item);

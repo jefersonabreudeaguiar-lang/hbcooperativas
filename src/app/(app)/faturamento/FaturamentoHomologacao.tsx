@@ -161,7 +161,8 @@ export default function FaturamentoHomologacao({ cadastroHabilitado, producao = 
   const diferenca = xml?.centavos !== undefined && revisao.rascunho
     ? revisao.rascunho.totalCentavos - xml.centavos : undefined;
   const divergenciasXml = xml?.itens && revisao.rascunho ? compararItensXml(revisao.rascunho.itens, xml.itens) : null;
-  const escopoNuvem = JSON.stringify([coopId, tipo, mes, pessoaId, documento, instituicaoId, revisao.rascunho]);
+  const empenhoFiscal = entrada ? "" : empenho.trim();
+  const escopoNuvem = JSON.stringify([coopId, tipo, mes, pessoaId, documento, instituicaoId, empenhoFiscal, revisao.rascunho]);
   const retornoNuvem = conferenciaNuvem?.escopo === escopoNuvem ? conferenciaNuvem : null;
   const chaveCondicoes = JSON.stringify([escopoNuvem, xml?.modelo?.chave]);
   const condicoes = condicoesFiscais.escopo === chaveCondicoes ? condicoesFiscais
@@ -258,6 +259,7 @@ export default function FaturamentoHomologacao({ cadastroHabilitado, producao = 
         body: JSON.stringify({
           operacao: tipo, mes, pessoaId, contratoId: instituicaoId || undefined,
           entregaIds: rascunho.entregaIds, totalCentavos: rascunho.totalCentavos,
+          empenho: empenhoFiscal || undefined,
           prepararFiscal, itensConferidos: prepararFiscal ? identificarItensRascunho(rascunho) : undefined,
           modeloCabecalho: prepararFiscal && !vincularExterna ? xml?.modelo : undefined,
           condicoes: prepararFiscal && !vincularExterna
@@ -277,7 +279,7 @@ export default function FaturamentoHomologacao({ cadastroHabilitado, producao = 
         let divergencias;
         try {
           xml = lerModeloXmlNfe(dados.xml, emissor.cnpj);
-          divergencias = divergenciasXmlAutorizado(xml, { ambiente: "2", operacao: tipo, documento,
+          divergencias = divergenciasXmlAutorizado(xml, { ambiente: "2", operacao: tipo, documento, empenho: empenhoFiscal || undefined,
             totalCentavos: rascunho.totalCentavos, itens: rascunho.itens,
             tributos: retornoFiscal?.rascunhoFiscal?.previaIbsCbs?.totais });
         } catch (erro) {
@@ -321,6 +323,7 @@ export default function FaturamentoHomologacao({ cadastroHabilitado, producao = 
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ operacao: tipo, mes, pessoaId, contratoId: instituicaoId || undefined,
           entregaIds: rascunho.entregaIds, totalCentavos: rascunho.totalCentavos,
+          empenho: empenhoFiscal || undefined,
           itensConferidos: identificarItensRascunho(rascunho), modeloCabecalho: xml.modelo,
           condicoes: { frete: condicoes.semFrete ? "9" : "", pagamento: condicoes.pagamento },
           transmitir: true, confirmarProducao: true }),
@@ -568,7 +571,7 @@ export default function FaturamentoHomologacao({ cadastroHabilitado, producao = 
       {!entrada && destino && <>
         <div className="grid gap-4 sm:grid-cols-3">
           <label>Contrato<input className={inputClass} maxLength={80} disabled={carregandoReferencias} value={contrato} onChange={(e) => setContrato(e.target.value)} /></label>
-          <label>Empenho<input className={inputClass} maxLength={80} disabled={carregandoReferencias} value={empenho} onChange={(e) => setEmpenho(e.target.value)} /></label>
+          <label>Empenho<input className={inputClass} maxLength={22} disabled={carregandoReferencias} value={empenho} onChange={(e) => setEmpenho(e.target.value)} /></label>
           <label>Solicitação deste faturamento<input className={inputClass} value={solicitacao} onChange={(e) => setSolicitacao(e.target.value)} /></label>
         </div>
         <div className="flex flex-wrap items-center gap-3">
