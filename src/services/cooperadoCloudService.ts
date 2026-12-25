@@ -312,6 +312,7 @@ export function mergeCloudCooperadosIntoData(
       const merged: Cooperado = {
         ...local,
         ...cn,
+        comunidade: cloudMaisRecente ? cn.comunidade ?? local.comunidade : local.comunidade ?? cn.comunidade,
         id,
         cooperativaId: coop.id,
         chavePix,

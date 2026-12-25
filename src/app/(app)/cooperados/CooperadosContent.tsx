@@ -14,7 +14,7 @@ import { Input, Select, Textarea, FormField } from "@/components/ui/Form";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { Card } from "@/components/ui/Card";
 import { AlertBanner } from "@/components/ui/AlertBanner";
-import { updateData, updateDataSafe, generateId, addAuditEntry, getData } from "@/services/dataStore";
+import { updateDataSafe, generateId, addAuditEntry, getData } from "@/services/dataStore";
 import { resolverCooperadoIdCanonico } from "@/services/cooperadoCloudService";
 import { formatCPFCNPJ, formatPhone, formatMesReferencia, getCurrentMesReferencia, formatDate } from "@/utils/format";
 import { getUserCooperativaId, normalizeCnpj } from "@/utils/cooperativa";
@@ -46,6 +46,8 @@ export default function CooperadosPage() {
   const [appFilter, setAppFilter] = useState<"" | "sem_app" | "com_app">("");
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Cooperado | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState("");
   const [form, setForm] = useState<Partial<Cooperado>>({});
 
   const mesAtual = getCurrentMesReferencia();
@@ -96,6 +98,7 @@ export default function CooperadosPage() {
   }, [user?.id, tabActive]);
 
   const openNew = () => {
+    setSaveError("");
     setEditing(null);
     const coopId = user && data ? getUserCooperativaId(user, data) : undefined;
     setForm({ status: "ativo", produtos: [], cooperativaId: coopId, avulso: false, membroDiretoria: false });
@@ -103,85 +106,78 @@ export default function CooperadosPage() {
   };
 
   const openEdit = (c: Cooperado) => {
+    setSaveError("");
     setEditing(c);
     setForm({ ...c, produtos: c.produtos });
     setModalOpen(true);
   };
 
   const handleSave = async () => {
-    if (!form.nomeCompleto || !user) return;
-    if (!form.avulso && !form.cpfCnpj) return;
-    const now = new Date().toISOString();
-    const produtos = typeof form.produtos === "string" ? (form.produtos as string).split(",").map((p) => p.trim()) : form.produtos ?? [];
-    const membroDiretoria = Boolean(form.membroDiretoria);
-    let savedCooperado: Cooperado | null = null;
-
-    updateData((d) => {
-      let updated = { ...d };
-      if (editing) {
-        const chavePix = (form.chavePix ?? "").trim();
-        savedCooperado = {
-          ...editing,
-          ...form,
-          produtos,
-          chavePix,
-          membroDiretoria,
-          avulso: form.avulso ?? false,
-          pixValido: chavePix ? true : false,
-          pixInvalidoMotivo: chavePix ? undefined : editing.pixInvalidoMotivo,
-          updatedAt: now,
-        } as Cooperado;
-        updated.cooperados = d.cooperados.map((c) =>
-          c.id === editing.id ? savedCooperado! : c
-        );
-        updated = addAuditEntry(updated, { entityType: "cooperado", entityId: editing.id, action: "editar", userId: user.id, userName: user.name });
-      } else {
-        const coopId = form.cooperativaId ?? getUserCooperativaId(user, d);
-        if (!coopId) return d;
-        const chavePix = (form.chavePix ?? "").trim();
-        savedCooperado = {
-          id: generateId("c"),
-          cooperativaId: coopId,
-          nomeCompleto: form.nomeCompleto!,
-          cpfCnpj: form.cpfCnpj ?? "",
-          telefone: form.telefone ?? "",
-          endereco: form.endereco ?? "",
-          comunidade: form.comunidade ?? "",
-          cafDap: form.cafDap ?? "",
-          chavePix,
-          pixValido: Boolean(chavePix),
-          banco: form.banco ?? "",
-          agencia: form.agencia ?? "",
-          conta: form.conta ?? "",
-          status: (form.status as CooperadoStatus) ?? "ativo",
-          avulso: form.avulso ?? false,
-          membroDiretoria,
-          produtos,
-          observacoes: form.observacoes ?? "",
-          createdAt: now,
-          updatedAt: now,
-        };
-        updated.cooperados = [...d.cooperados, savedCooperado];
-        updated = addAuditEntry(updated, { entityType: "cooperado", entityId: savedCooperado.id, action: "criar", userId: user.id, userName: user.name });
-        updated = sincronizarCicloCobrancaSaas(updated, coopId);
-      }
-      return updated;
-    });
-
-    if (savedCooperado && user) {
-      const d = getData();
-      const coopId = getUserCooperativaId(user, d);
-      const coop = d.cooperativas.find((c) => c.id === coopId);
-      const cnpj = normalizeCnpj(coop?.cnpj ?? user.cooperativaCnpj ?? "");
-      if (cnpj.length === 14) {
-        const push = await pushCooperadoToCloud(cnpj, savedCooperado);
-        if (!push.ok) {
-          window.alert(push.error ?? "Salvo no aparelho, mas não foi possível sincronizar na nuvem.");
-        }
-      }
+    if (!user || saving) return;
+    const nomeCompleto = form.nomeCompleto?.trim();
+    if (!nomeCompleto || (!form.avulso && !form.cpfCnpj?.trim())) {
+      setSaveError("Informe o nome e, para cooperados não avulsos, o CPF ou CNPJ.");
+      return;
     }
-
-    setModalOpen(false);
+    const current = getData();
+    const targetCoopId = editing?.cooperativaId ?? form.cooperativaId ?? getUserCooperativaId(user, current);
+    const cooperativa = current.cooperativas.find((item) => item.id === targetCoopId)
+      ?? data?.cooperativas.find((item) => item.id === targetCoopId);
+    const cnpj = normalizeCnpj(cooperativa?.cnpj || user.cooperativaCnpj || "");
+    if (!targetCoopId || cnpj.length !== 14) {
+      setSaveError("Não foi possível identificar a cooperativa do cadastro.");
+      return;
+    }
+    const now = new Date().toISOString();
+    const produtos = typeof form.produtos === "string"
+      ? (form.produtos as string).split(",").map((item) => item.trim())
+      : form.produtos ?? [];
+    const chavePix = (form.chavePix ?? "").trim();
+    const latest = editing ? current.cooperados.find((item) => item.id === editing.id) ?? editing : null;
+    const saved: Cooperado = {
+      cpfCnpj: "", telefone: "", endereco: "", comunidade: "", cafDap: "",
+      banco: "", agencia: "", conta: "", observacoes: "",
+      ...latest,
+      ...form,
+      id: editing?.id ?? generateId("c"),
+      cooperativaId: targetCoopId,
+      nomeCompleto,
+      produtos,
+      chavePix,
+      pixValido: Boolean(chavePix),
+      pixInvalidoMotivo: chavePix ? undefined : latest?.pixInvalidoMotivo,
+      avulso: Boolean(form.avulso),
+      membroDiretoria: Boolean(form.membroDiretoria),
+      status: form.status ?? "ativo",
+      createdAt: latest?.createdAt ?? now,
+      updatedAt: now,
+    };
+    setSaving(true);
+    setSaveError("");
+    try {
+      const result = await pushCooperadoToCloud(cnpj, saved);
+      if (!result.ok) {
+        setSaveError(result.error ?? "Não foi possível gravar o cadastro na nuvem.");
+        return;
+      }
+      const local = updateDataSafe((latestData) => {
+        const exists = latestData.cooperados.some((item) => item.id === saved.id);
+        const cooperados = exists
+          ? latestData.cooperados.map((item) => item.id === saved.id ? saved : item)
+          : [...latestData.cooperados, saved];
+        const next = addAuditEntry({ ...latestData, cooperados }, {
+          entityType: "cooperado", entityId: saved.id, action: editing ? "editar" : "criar",
+          userId: user.id, userName: user.name,
+        });
+        return editing ? next : sincronizarCicloCobrancaSaas(next, targetCoopId);
+      });
+      if (!local.ok) void syncCooperadosFromCloud(cnpj, targetCoopId);
+      setModalOpen(false);
+    } catch {
+      setSaveError("Não foi possível confirmar a gravação. Confira a conexão e tente novamente.");
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleCota = (c: Cooperado, paga: boolean) => {
@@ -496,7 +492,7 @@ export default function CooperadosPage() {
         ]}
       />
 
-      <Modal open={modalOpen} onClose={() => setModalOpen(false)} title={editing ? "Editar Cooperado" : "Novo Cooperado"} size="lg">
+      <Modal open={modalOpen} onClose={() => { if (!saving) setModalOpen(false); }} title={editing ? "Editar Cooperado" : "Novo Cooperado"} size="lg">
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <FormField label="Nome Completo" required><Input value={form.nomeCompleto ?? ""} onChange={(e) => setForm({ ...form, nomeCompleto: e.target.value })} /></FormField>
           <FormField label="CPF ou CNPJ" required={!form.avulso} hint={form.avulso ? "Opcional para cooperado avulso" : undefined}>

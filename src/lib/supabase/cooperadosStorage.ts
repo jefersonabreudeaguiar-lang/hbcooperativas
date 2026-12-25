@@ -63,6 +63,7 @@ export async function uploadCooperadoToStorage(
     .from(BUCKET)
     .upload(storagePath(cnpj, cooperado.id), payload, {
       contentType: "application/json",
+      cacheControl: "0",
       upsert: true,
     });
 
@@ -82,7 +83,7 @@ export async function fetchCooperadoFromStorage(
   await ensureCooperadosBucket(supabase);
   const { data: blob, error } = await supabase.storage
     .from(BUCKET)
-    .download(storagePath(cnpj, cooperadoId));
+    .download(storagePath(cnpj, cooperadoId), { cacheNonce: crypto.randomUUID() }, { cache: "no-store" });
   if (error || !blob) return null;
   try {
     const parsed = JSON.parse(await blob.text()) as { cooperado?: Cooperado };
@@ -108,7 +109,7 @@ export async function fetchCooperadosFromStorage(
     if (!file.name.endsWith(".json")) continue;
     const { data: blob, error: dlErr } = await supabase.storage
       .from(BUCKET)
-      .download(`${cnpj}/${file.name}`);
+      .download(`${cnpj}/${file.name}`, { cacheNonce: crypto.randomUUID() }, { cache: "no-store" });
     if (dlErr || !blob) continue;
     try {
       const parsed = JSON.parse(await blob.text()) as { cooperado?: Cooperado };
