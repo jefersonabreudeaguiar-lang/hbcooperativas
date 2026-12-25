@@ -2284,9 +2284,9 @@ export async function pushOperacionalToCloudInternal(
   }
 }
 
-export async function pushCooperativaProfileToCloud(cooperativa: Cooperativa): Promise<void> {
+export async function pushCooperativaProfileToCloud(cooperativa: Cooperativa): Promise<boolean> {
   const cnpj = normalizeCnpj(cooperativa.cnpj);
-  if (cnpj.length !== 14) return;
+  if (cnpj.length !== 14) return false;
   try {
     const patch: Record<string, unknown> = {
       nome: cooperativa.nome,
@@ -2303,13 +2303,14 @@ export async function pushCooperativaProfileToCloud(cooperativa: Cooperativa): P
     if (cooperativa.senhaAreaAdminHash?.trim()) {
       patch.senhaAreaAdminHash = cooperativa.senhaAreaAdminHash.trim();
     }
-    await secureApiFetch(`/api/cooperativas/${cnpj}`, {
+    const response = await secureApiFetch(`/api/cooperativas/${cnpj}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(patch),
     });
+    return response.ok;
   } catch {
-    /* offline */
+    return false;
   }
 }
 
