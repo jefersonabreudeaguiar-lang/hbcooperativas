@@ -52,7 +52,7 @@ export async function isAppUsersTableReady(supabase: SupabaseClient): Promise<bo
   return !error;
 }
 
-async function queryAppUserByEmailExact(
+export async function queryAppUserByEmailExact(
   supabase: SupabaseClient,
   email: string
 ): Promise<AppUserRow | null> {
