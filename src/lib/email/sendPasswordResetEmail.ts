@@ -47,14 +47,14 @@ export async function sendPasswordResetEmail(
 }
 
 function buildPasswordResetHtml(name: string, resetUrl: string): string {
-  const safeName = name.trim() || "Cooperado";
+  const safeName = name.trim();
   return `<!DOCTYPE html>
 <html lang="pt-BR">
   <body style="font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;line-height:1.5;color:#111827;background:#f9fafb;padding:24px;">
     <div style="max-width:560px;margin:0 auto;background:#ffffff;border:1px solid #e5e7eb;border-radius:16px;padding:32px;">
       <h1 style="margin:0 0 12px;font-size:22px;color:#065f46;">${PLATFORM_NAME}</h1>
-      <p style="margin:0 0 16px;">Olá, <strong>${escapeHtml(safeName)}</strong>.</p>
-      <p style="margin:0 0 16px;">Recebemos um pedido para redefinir a senha da sua conta de cooperado.</p>
+      <p style="margin:0 0 16px;">${safeName ? `Olá, <strong>${escapeHtml(safeName)}</strong>.` : "Olá!"}</p>
+      <p style="margin:0 0 16px;">Recebemos um pedido para redefinir a senha da sua conta no HB Cooperativas.</p>
       <p style="margin:0 0 24px;">
         <a href="${resetUrl}" style="display:inline-block;background:#059669;color:#ffffff;text-decoration:none;padding:12px 20px;border-radius:10px;font-weight:600;">
           Redefinir senha
