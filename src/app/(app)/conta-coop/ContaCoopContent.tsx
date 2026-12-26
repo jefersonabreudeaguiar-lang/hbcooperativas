@@ -577,18 +577,59 @@ function ContaCoopContent() {
   const limitesLinhasRender = useDeferredValue(limitesLinhasCooperados);
   const mostrarReceberFicha = tabActive && tab === "limites" && !isV2HbOnlyClient();
   const descontosRevision = useContaCoopDescontosRevisionWhenLive(mostrarReceberFicha);
-  const receberFichaPorCooperado = useAppDataSelectorWhenActive(
+  const receberFichaData = useAppDataSelectorWhenActive(
     mostrarReceberFicha,
-    (data) => {
-      const coopId = user ? getUserCooperativaId(user, data) : undefined;
-      if (!coopId) return {};
-      return Object.fromEntries(cooperadoIdsAtivos.map((id) => [
-        id,
-        Math.round(cooperadoLeituraFinanceiraExibicao(data, id, coopId).valorLiquido * 100),
-      ]));
-    },
-    [cooperadoIdsAtivos, user?.id, user?.cooperativaId, descontosRevision]
+    (data) => ({ data }),
+    [descontosRevision]
   );
+  const receberFichaCoopId = user && receberFichaData
+    ? getUserCooperativaId(user, receberFichaData.data)
+    : undefined;
+  const [receberFicha, setReceberFicha] = useState<{
+    snapshot: typeof receberFichaData;
+    coopId: string;
+    ids: typeof cooperadoIdsAtivos;
+    valores: Record<string, number>;
+  } | null>(null);
+  const receberFichaPorCooperado =
+    receberFicha?.snapshot === receberFichaData &&
+    receberFicha?.coopId === receberFichaCoopId &&
+    receberFicha?.ids === cooperadoIdsAtivos
+      ? receberFicha?.valores
+      : undefined;
+
+  useEffect(() => {
+    if (!receberFichaData || !receberFichaCoopId || !cooperadoIdsAtivos.length) return;
+    const { data } = receberFichaData;
+    const coopId = receberFichaCoopId;
+    const valores: Record<string, number> = {};
+    let index = 0;
+    let timer: number;
+
+    // Cede o navegador entre fichas para que a navegação continue respondendo.
+    function calcularLote() {
+      const inicio = performance.now();
+      do {
+        const id = cooperadoIdsAtivos[index++];
+        const { valorLiquido } = cooperadoLeituraFinanceiraExibicao(data, id, coopId);
+        valores[id] = valorLiquido > 0.005 ? Math.round(valorLiquido * 100) : 0;
+      } while (index < cooperadoIdsAtivos.length && performance.now() - inicio < 8);
+
+      if (index < cooperadoIdsAtivos.length) {
+        timer = window.setTimeout(calcularLote, 0);
+        return;
+      }
+      startTransition(() => setReceberFicha({
+        snapshot: receberFichaData,
+        coopId,
+        ids: cooperadoIdsAtivos,
+        valores,
+      }));
+    }
+
+    timer = window.setTimeout(calcularLote, 0);
+    return () => window.clearTimeout(timer);
+  }, [receberFichaData, receberFichaCoopId, cooperadoIdsAtivos]);
 
   useEffect(() => {
     if (!cooperadoIdsAtivos.length) return;
