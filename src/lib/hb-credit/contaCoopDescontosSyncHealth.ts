@@ -1,3 +1,5 @@
+import { bumpContaCoopDescontosRevision } from "@/lib/hb-credit/contaCoopDescontosNotify";
+
 type Listener = () => void;
 
 type FailureEntry = { at: string; message?: string };
@@ -43,7 +45,11 @@ export function markContaCoopDescontosMesFetchOk(
   cooperadoId: string,
   mesReferencia: string
 ): void {
-  mesFetchAutoritativo.add(mesKey(cooperativaId, cooperadoId, mesReferencia));
+  const k = mesKey(cooperativaId, cooperadoId, mesReferencia);
+  if (!mesFetchAutoritativo.has(k)) {
+    mesFetchAutoritativo.add(k);
+    bumpContaCoopDescontosRevision();
+  }
   markContaCoopDescontosFetchOk(cooperativaId, cooperadoId);
 }
 
@@ -53,6 +59,7 @@ export function clearContaCoopDescontosMesFetchAutoritativo(
   mesReferencia: string
 ): void {
   if (!mesFetchAutoritativo.delete(mesKey(cooperativaId, cooperadoId, mesReferencia))) return;
+  bumpContaCoopDescontosRevision();
   notify();
 }
 

@@ -3,6 +3,7 @@
 import { useRef } from "react";
 import { useAppDataSelectorForDomainsWhenActive } from "@/hooks/useAppData";
 import { useResponsavelFilaConferencia } from "@/hooks/useResponsavelFilaConferencia";
+import { useContaCoopDescontosRevisionWhenLive } from "@/hooks/useContaCoopDescontosRevision";
 import {
   appDataParaConferirLeitura,
   countCooperadosLancamentosEmAbertoResponsavel,
@@ -36,6 +37,7 @@ export function useConferirProjection(opts: {
   const { coopId, vista, panelActive, isCooperado, cooperadoId, conferirModal } = opts;
   const filaDetalhada = !isCooperado && (vista === "fila" || vista === "cooperado");
   const staffActive = panelActive && !isCooperado;
+  const descontosRevision = useContaCoopDescontosRevisionWhenLive(staffActive);
 
   const fila = useResponsavelFilaConferencia(coopId, isCooperado, filaDetalhada, panelActive);
 
@@ -69,7 +71,7 @@ export function useConferirProjection(opts: {
         total: linhas.reduce((s, l) => s + l.total, 0),
       };
     },
-    [coopId, cooperadoId, precisaLinhasEmAberto]
+    [coopId, cooperadoId, precisaLinhasEmAberto, descontosRevision]
   );
   if (emAbertoRaw) lastAbertoRef.current = emAbertoRaw;
   const emAberto = emAbertoRaw ?? lastAbertoRef.current ?? EMPTY_EM_ABERTO;

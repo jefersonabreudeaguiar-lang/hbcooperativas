@@ -2020,7 +2020,7 @@ export default function NotasPedidoStaffMain() {
       (isAppDataWarm() ? getData() : null) ?? dataLeitura ?? peekStaffGestaoLastGood();
     if (!fonte) return null;
     return montarRelatorioEmAbertoConferir(fonte, coopId, filtroCooperadoId || undefined);
-  }, [mostrarPainelLancamentosAberto, coopId, dataLeitura, filtroCooperadoId]);
+  }, [mostrarPainelLancamentosAberto, coopId, dataLeitura, filtroCooperadoId, hbDescontosRevision]);
 
   const contratosEntrega =
     useAppDataSelectorForDomainsWhenActive(

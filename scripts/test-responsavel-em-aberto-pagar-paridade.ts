@@ -9,6 +9,8 @@ import {
   resetResponsavelPainelIndexCache,
 } from "../src/services/responsavelPainelIndex.ts";
 import { getRelatorioPagarCooperadoEmAberto } from "../src/services/relatorioService.ts";
+import { markContaCoopDescontosMesFetchOk } from "../src/lib/hb-credit/contaCoopDescontosSyncHealth.ts";
+import { setContaCoopDescontosMemoria } from "../src/lib/hb-credit/contaCoopDescontosMemory.ts";
 import {
   pickResumoStaffFichaPagar,
   valorAPagarCooperadoEmAberto,
@@ -148,6 +150,37 @@ assert.equal(
   linhas[0]?.total,
   "relatório motor = Em aberto"
 );
+
+const arquivoHbLegado = {
+  ...data,
+  arquivosMensais: [{
+    cooperativaId: COOP,
+    cooperadoId: "c-1",
+    mesReferencia: MES,
+    contaCoopDescontos: [{
+      tipo: "conta_coop",
+      motivo: "Compra fictícia antiga",
+      valorReais: 1.57,
+      createdAt: "2026-10-03T00:00:00Z",
+    }],
+  }],
+} as AppData;
+assert.equal(getRelatorioLancamentosEmAbertoResponsavel(arquivoHbLegado, COOP)[0]?.total, 98.43);
+setContaCoopDescontosMemoria(COOP, "c-1", MES, []);
+markContaCoopDescontosMesFetchOk(COOP, "c-1", MES);
+const pagarAposConsultaHb = pickResumoStaffFichaPagar({
+  data: arquivoHbLegado,
+  cooperadoId: "c-1",
+  cooperativaId: COOP,
+  mesesPendentesPagamento: [MES],
+  resumoPagamentoConsolidado: null,
+  financeiroAberto: null,
+  mesAtivo: MES,
+  fluxoReciboAssinatura: false,
+});
+assert.equal(pagarAposConsultaHb?.valorLiquido, 100);
+assert.equal(getRelatorioLancamentosEmAbertoResponsavel(arquivoHbLegado, COOP)[0]?.total, 100,
+  "Em aberto invalida o saldo quando a consulta HB muda a fonte do abatimento, mesmo sem mudar AppData");
 
 const fotoConferirPago = {
   ...data,

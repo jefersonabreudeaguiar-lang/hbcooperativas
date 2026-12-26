@@ -17,6 +17,7 @@ import { valorAPagarCooperadoEmAberto } from "@/lib/responsavel/responsavelGesta
 import { unirValoresAvulsosReceber } from "@/services/valoresAvulsosReceberService";
 import { APP_BUILD_VERSION } from "@/lib/appBuildVersion";
 import { listarMesesFichaEmAbertoCooperado } from "@/lib/hb-credit/hbCreditCreditoBaseCalculo";
+import { getContaCoopDescontosRevision } from "@/lib/hb-credit/contaCoopDescontosNotify";
 import {
   alinharFichaComPagamentosCooperativa,
   repararIntegridadePagamentosCooperativa,
@@ -118,6 +119,7 @@ function gestaoLeituraCacheHit(
 
 type RelatorioAbertoCache = {
   revision: number;
+  descontosRevision: number;
   coopId: string;
   source: AppData;
   pix: number;
@@ -1126,10 +1128,12 @@ export function getRelatorioLancamentosEmAbertoResponsavel(
     );
   }
   const revision = getDataRevision();
+  const descontosRevision = getContaCoopDescontosRevision();
   const lastro = scoreSnapshotConferir(dataAberto);
   if (
     relatorioAbertoCache &&
     relatorioAbertoCache.revision === revision &&
+    relatorioAbertoCache.descontosRevision === descontosRevision &&
     relatorioAbertoCache.coopId === coopId &&
     relatorioAbertoCache.source === dataAberto &&
     relatorioAbertoCache.pix === lastro.pix &&
@@ -1155,6 +1159,7 @@ export function getRelatorioLancamentosEmAbertoResponsavel(
   relatorioAbertoLatch = { coopId, linhas };
   relatorioAbertoCache = {
     revision,
+    descontosRevision,
     coopId,
     source: dataAberto,
     pix: lastro.pix,
