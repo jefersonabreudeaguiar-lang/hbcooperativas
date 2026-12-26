@@ -1,3 +1,1 @@
-import { lazyAppRoute } from "@/lib/performance/appRouteLazy";
-
-export default lazyAppRoute(() => import("./NotasPedidoContent"));
+export { default } from "./NotasPedidoContent";

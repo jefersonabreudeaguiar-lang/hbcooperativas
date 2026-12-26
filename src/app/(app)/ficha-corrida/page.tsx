@@ -1,3 +1,1 @@
-import { lazyAppRoute } from "@/lib/performance/appRouteLazy";
-
-export default lazyAppRoute(() => import("./FichaCorridaContent"));
+export { default } from "./FichaCorridaContent";

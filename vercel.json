@@ -3,6 +3,7 @@
   "buildCommand": "npm run build",
   "ignoreCommand": "node scripts/ignore-unsafe-release-835.mjs",
   "env": {
+    "HB_FISCAL_ARQUIVO_OFICIAL": "1",
     "APP_ENV": "production",
     "BIC_ENVIRONMENT": "PRODUCTION",
     "NEXT_PUBLIC_HB_BIC_PRODUCTION_LOCK": "true",

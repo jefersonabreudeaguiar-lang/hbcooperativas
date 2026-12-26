@@ -61,7 +61,7 @@ export function scheduleStaffNavPrefetchDesktop(router: CooperadoNavPrefetchRout
 }
 
 const mobileSchedules = new WeakMap<CooperadoNavPrefetchRouter, { users: number; stop: () => void }>();
-const mobilePriority = ["/notas-pedido", "/dashboard", "/ficha-corrida", "/livro-caixa", "/cooperados"] as const;
+const mobilePriority = ["/notas-pedido", "/ficha-corrida", "/dashboard", "/livro-caixa", "/cooperados"] as const;
 
 /** Um único aquecimento gradual; nunca importa seis telas pesadas simultaneamente. */
 export function scheduleStaffNavPrefetchEarly(router: CooperadoNavPrefetchRouter): () => void {
