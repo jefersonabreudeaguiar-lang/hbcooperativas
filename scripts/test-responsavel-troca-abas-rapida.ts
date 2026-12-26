@@ -73,11 +73,12 @@ const keepAlive = readFileSync(
   join(import.meta.dirname ?? __dirname, "../src/components/performance/StaffMobileTabKeepAlive.tsx"),
   "utf8"
 );
-assert.ok(keepAlive.includes("activeHref={pathname}"), "painel segue a rota confirmada");
+assert.ok(keepAlive.includes("activeHref={panelPath}"), "o provedor segue o painel efetivo");
+assert.ok(keepAlive.includes("mobile && isPanel(pathname) ? effectivePath : pathname"), "só o painel móvel elegível antecipa a navegação");
 assert.ok(keepAlive.includes("<RetainedPanel key={href}"), "painéis de folha mantêm identidade");
 assert.ok(keepAlive.includes("markStaffTabPathChange"), "quiescência na troca de aba");
 assert.ok(keepAlive.includes('mode={active ? "visible" : "hidden"}'), "Activity pausa efeitos das telas ocultas");
-assert.ok(keepAlive.includes("useStaffMobileViewport"), "desktop sem keep-alive paralelo");
+assert.ok(keepAlive.includes("useStaffMobileViewport"), "políticas de retenção distintas por viewport");
 
 const dash = readFileSync(
   join(import.meta.dirname ?? __dirname, "../src/app/(app)/dashboard/DashboardContent.tsx"),
