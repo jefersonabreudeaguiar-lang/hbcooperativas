@@ -2,10 +2,9 @@
 
 import Link from "next/link";
 import { FileCheck } from "lucide-react";
-import type { AppData } from "@/types";
+import type { PrestacaoContas } from "@/types";
 import {
   prestacaoExigeAtencaoCooperado,
-  prestacaoPrincipalCooperado,
   resumoValoresPrestacao,
   tituloPrestacaoCooperado,
   TIPO_REPASSE_LABELS,
@@ -14,9 +13,7 @@ import { formatCurrency } from "@/utils/format";
 import { cooperadoEnvioFotosEntregaEnabled } from "@/lib/cooperado/cooperadoEnvioFotosEntrega";
 
 interface Props {
-  data: AppData;
-  cooperadoId: string;
-  cooperativaId?: string;
+  prestacao?: PrestacaoContas | null;
 }
 
 function labelTipoRepasse(tipo: keyof typeof TIPO_REPASSE_LABELS | undefined): string {
@@ -24,8 +21,7 @@ function labelTipoRepasse(tipo: keyof typeof TIPO_REPASSE_LABELS | undefined): s
   return "Repasse";
 }
 
-export function PrestacaoContasDashboardBanner({ data, cooperadoId, cooperativaId }: Props) {
-  const prestacao = prestacaoPrincipalCooperado(data, cooperadoId, cooperativaId);
+export function PrestacaoContasDashboardBanner({ prestacao }: Props) {
   if (!prestacao || !prestacaoExigeAtencaoCooperado(prestacao)) return null;
 
   const resumo = resumoValoresPrestacao(prestacao);

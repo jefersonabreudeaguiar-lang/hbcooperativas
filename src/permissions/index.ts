@@ -355,6 +355,7 @@ const COOPERADO_MENU: { href: string; label: string; resource: Resource }[] = [
   { href: "/ficha-corrida", label: "Financeiro", resource: "ficha_corrida" },
   { href: "/mensalidades", label: "Mensalidades", resource: "mensalidades" },
   { href: "/meu-cadastro", label: "Meu cadastro", resource: "dashboard" },
+  { href: "/comunicados", label: "Avisos", resource: "comunicados" },
   { href: "/prestacao-contas", label: "Prestação de contas", resource: "prestacao_contas" },
 ];
 

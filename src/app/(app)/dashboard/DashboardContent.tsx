@@ -652,6 +652,16 @@ function CooperadoDashboardMain() {
           v2HbOnly={v2HbOnly}
         />
         )}
+        {!v2HbOnly && (
+          <nav aria-label="Informações da cooperativa" className="mt-6 grid max-w-3xl gap-3 sm:grid-cols-2">
+            <Link href="/comunicados" className="rounded-xl border border-green-200 bg-white px-4 py-3 font-semibold text-green-800 hover:bg-green-50">
+              Avisos
+            </Link>
+            <Link href="/prestacao-contas" className="rounded-xl border border-green-200 bg-white px-4 py-3 font-semibold text-green-800 hover:bg-green-50">
+              Prestação de contas
+            </Link>
+          </nav>
+        )}
       </CooperadoInicioCooperadoLiveRoot>
     </CooperadoInicioSafeRoot>
   );
@@ -740,6 +750,7 @@ function CooperadoDashboardInicioView({
       <CooperadoMensalidadesPagarPanel cooperadoId={cooperadoId} />
 
       <AvisosInicioSection comunicados={comunicados} hideWhenEmpty />
+      <PrestacaoContasDashboardBanner prestacao={view.prestacao} />
 
       {exibirCardAvulsosSeparado && (
         <ValoresAvulsosDashboardCard cooperadoId={cooperadoId} cooperativaId={viewCoopId} />
