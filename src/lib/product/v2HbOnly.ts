@@ -1,9 +1,8 @@
-/** Valor público para `next.config` env (inline no bundle). Produção oficial = V2 ligado por padrão. */
+/** Valor público para `next.config` env (inline no bundle). O modo V2 é ativado por configuração explícita. */
 export function resolveV2HbOnlyPublicEnv(raw?: string): "0" | "1" {
   const v = (raw ?? "").trim().toLowerCase();
   if (v === "0" || v === "false" || v === "no") return "0";
   if (v === "1" || v === "true" || v === "yes") return "1";
-  if (process.env.VERCEL_ENV === "production") return "1";
   return "0";
 }
 
