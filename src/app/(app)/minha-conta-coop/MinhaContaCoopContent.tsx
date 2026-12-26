@@ -601,6 +601,9 @@ function MinhaContaCoopContent() {
   const mostrarBlocoFichaHb = v2HbOnly
     ? exibicaoFichaHb.brutoCents > 0 || exibicaoFichaHb.aReceberCents > 0
     : exibicaoFichaHb.aReceberCents > 0;
+  const baseManualCents = account?.manualValorBrutoCents ?? 0;
+  const mostrarBrutoFichaHb =
+    v2HbOnly && exibicaoFichaHb.brutoCents > 0 && exibicaoFichaHb.brutoCents !== baseManualCents;
   const cashback = account?.cashbackDisponivelCents ?? 0;
   const podeLiberarCashback =
     cashback > 0 && !cashbackJaNaFicha && Boolean(mesReferenciaReceber) && !isOffline && !busy;
@@ -694,10 +697,20 @@ function MinhaContaCoopContent() {
         <p className="relative mt-1 text-4xl font-bold tracking-tight tabular-nums sm:text-5xl">
           {formatCentsBRL(saldoHb)}
         </p>
-        {mostrarBlocoFichaHb && (
+        {(mostrarBlocoFichaHb || baseManualCents > 0) && (
           <div className="relative mt-4 space-y-2.5 rounded-2xl border border-white/20 bg-white/10 px-3 py-2.5">
+            {baseManualCents > 0 && (
+              <div>
+                <p className="text-xs font-medium text-green-100">Base de cálculo cadastrada manualmente</p>
+                <p className="text-base font-bold tabular-nums">{formatCentsBRL(baseManualCents)}</p>
+                <p className="text-[11px] text-green-100/85">
+                  Referência cadastrada pela cooperativa para calcular o limite do HB Créditos.
+                </p>
+              </div>
+            )}
             {v2HbOnly && exibicaoFichaHb.brutoCents > 0 ? (
               <div className="space-y-2">
+                {mostrarBrutoFichaHb && (
                 <div>
                   <p className="text-xs font-medium text-green-100">Bruto da ficha HB</p>
                   <p className="text-base font-bold tabular-nums">{formatCentsBRL(exibicaoFichaHb.brutoCents)}</p>
@@ -705,6 +718,7 @@ function MinhaContaCoopContent() {
                     Mesmo valor lançado pelo responsável (entregas 1–5 − desconto).
                   </p>
                 </div>
+                )}
                 {v2HbTotais && v2HbTotais.limiteLiberadoCents > 0 ? (
                   <div>
                     <p className="text-xs font-medium text-green-100">Valor liberado (HB Créditos)</p>
