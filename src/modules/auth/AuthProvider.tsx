@@ -139,6 +139,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         prev?.id === normalized.id &&
         prev?.email === normalized.email &&
         prev?.role === normalized.role &&
+        prev?.funcao === normalized.funcao &&
+        prev?.responsavelPrincipal === normalized.responsavelPrincipal &&
         prev?.cooperadoId === normalized.cooperadoId &&
         prev?.cooperativaId === normalized.cooperativaId &&
         prev?.mobileCooperadoId === normalized.mobileCooperadoId
@@ -299,6 +301,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (!synced || cancelled) return;
         if (
           synced.role !== accountUser.role ||
+          synced.funcao !== accountUser.funcao ||
+          synced.responsavelPrincipal !== accountUser.responsavelPrincipal ||
           synced.cooperadoId !== accountUser.cooperadoId ||
           synced.mobileCooperadoId !== accountUser.mobileCooperadoId
         ) {
@@ -319,7 +323,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       cancelled = true;
       window.clearTimeout(t);
     };
-  }, [accountUser?.id, accountUser?.role, accountUser?.cooperadoId, accountUser?.mobileCooperadoId, loading, refresh]);
+  }, [accountUser?.id, accountUser?.role, accountUser?.funcao, accountUser?.responsavelPrincipal, accountUser?.cooperadoId, accountUser?.mobileCooperadoId, loading, refresh]);
 
   const login = async (email: string, password: string) => {
     // O formulário mantém seu estado de envio; loading é do bootstrap da sessão.

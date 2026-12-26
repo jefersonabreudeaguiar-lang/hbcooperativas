@@ -1624,6 +1624,8 @@ async function bootstrapLocalUserFromCloudLogin(
     password: passwordHash,
     name: profile.name,
     role: normalizeUserRole(profile.role),
+    funcao: profile.funcao,
+    responsavelPrincipal: profile.responsavelPrincipal,
     cooperadoId,
     cooperativaId,
     cooperativaCnpj: cnpj.length === 14 ? cnpj : profile.cooperativaCnpj,
