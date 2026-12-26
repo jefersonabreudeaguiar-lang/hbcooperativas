@@ -1,8 +1,9 @@
 import { isV2HbOnlyClient } from "../product/v2HbOnly";
 
-/** Inline no bundle via `next.config` — padrão `0` (sem envio de fotos de entrega). */
+/** O portal completo mantém o envio disponível quando o build não recebe a flag. */
 export function resolveCooperadoEnvioFotosPublicEnv(raw?: string): "0" | "1" {
-  const v = (raw ?? "0").trim().toLowerCase();
+  const v = (raw ?? "").trim().toLowerCase();
+  if (!v) return "1";
   if (v === "1" || v === "true" || v === "yes") return "1";
   return "0";
 }
