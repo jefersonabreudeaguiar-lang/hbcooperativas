@@ -640,7 +640,7 @@ function CooperadoView({
 
 export default function PrestacaoContasPage() {
   const data = useAppData();
-  const { user, isCooperado } = usePermissions();
+  const { user, isCooperado, cooperadoId } = usePermissions();
   const router = useRouter();
   const coopId = user && data ? getUserCooperativaId(user, data) : undefined;
 
@@ -649,7 +649,7 @@ export default function PrestacaoContasPage() {
     if (!canUser(user, "prestacao_contas", "view")) router.replace("/dashboard");
   }, [user, router]);
 
-  if (!data || !user) return null;
+  if (!data || !user || !canUser(user, "prestacao_contas", "view")) return null;
 
   return (
     <div className="max-w-4xl space-y-6">
@@ -663,8 +663,8 @@ export default function PrestacaoContasPage() {
       />
       {!isCooperado && coopId ? (
         <ResponsavelView coopId={coopId} data={data} />
-      ) : user.cooperadoId ? (
-        <CooperadoView cooperadoId={user.cooperadoId} coopId={coopId} data={data} />
+      ) : isCooperado && cooperadoId && coopId ? (
+        <CooperadoView cooperadoId={cooperadoId} coopId={coopId} data={data} />
       ) : (
         <AlertBanner variant="warning" title="Acesso não configurado">
           Vincule este usuário a um cooperado ou perfil de responsável.

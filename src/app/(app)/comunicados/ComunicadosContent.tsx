@@ -1,7 +1,6 @@
 "use client";
 
-import { useState, useMemo, useCallback, useEffect } from "react";
-import { useRouter } from "next/navigation";
+import { useState, useMemo, useCallback } from "react";
 import { Plus, Repeat, Pause, Play, Trash2, RefreshCw, Send, Pencil } from "lucide-react";
 import { useAppData } from "@/hooks/useAppData";
 import { usePermissions } from "@/hooks/usePermissions";
@@ -61,7 +60,6 @@ function formularioPreenchido(form: Partial<Comunicado>): boolean {
 
 export default function ComunicadosPage() {
   const data = useAppData();
-  const router = useRouter();
   const { check, user, isCooperado, cooperadoId } = usePermissions();
   const coopId = user && data ? getUserCooperativaId(user, data) : undefined;
   const [categoriaFilter, setCategoriaFilter] = useState("");
@@ -72,10 +70,6 @@ export default function ComunicadosPage() {
   const alteracoesPendentes = Boolean(pendencia);
   const [publicando, setPublicando] = useState(false);
   const [msgPublicacao, setMsgPublicacao] = useState("");
-
-  useEffect(() => {
-    if (isCooperado) router.replace("/dashboard");
-  }, [isCooperado, router]);
 
   const handleFormChange = useCallback((patch: Partial<Comunicado>) => {
     setForm((prev) => ({ ...prev, ...patch }));
@@ -301,17 +295,16 @@ export default function ComunicadosPage() {
     }
   };
 
-  if (!data) return null;
-  if (isCooperado) return null;
+  if (!data || !user || !check("comunicados", "view")) return null;
 
-  const canManage = check("comunicados", "create");
+  const canManage = !isCooperado && check("comunicados", "create");
   const formValido = formTemAssunto(form) && formTemConteudo(form);
   const qtdDiretoria = coopId ? contarCooperadosDiretoria(data, coopId) : 0;
 
   return (
     <div>
       <PageHeader
-        title="Comunicados"
+        title={isCooperado ? "Avisos" : "Comunicados"}
         subtitle={
           canManage
             ? "Assunto, texto ou áudio — publique no início dos cooperados"
