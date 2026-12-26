@@ -248,8 +248,15 @@ export function canAccessTesoureiroArea(user: PermissionSubject): boolean {
   return !isCooperativePlatformAdminRole(user.role);
 }
 
-export function getUserFuncaoLabel(user: Pick<User, "role" | "funcao">): string {
-  return user.funcao?.trim() || ROLE_LABELS[user.role];
+export function getUserFuncaoLabel(user: Pick<User, "role" | "funcao" | "responsavelPrincipal">): string {
+  const funcao = user.funcao?.trim();
+  if (user.role === "responsavel") {
+    if (funcao?.toLocaleLowerCase("pt-BR") === "responsável principal" && user.responsavelPrincipal !== true) {
+      return ROLE_LABELS.responsavel;
+    }
+    if (user.responsavelPrincipal === true) return funcao || "Responsável principal";
+  }
+  return funcao || ROLE_LABELS[user.role];
 }
 
 /** Perfil tesoureiro (compatibilidade legada). */

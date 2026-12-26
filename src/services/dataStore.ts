@@ -1347,6 +1347,8 @@ function mergeStoredSessionWithLocalUser(
     cooperativaId: parsed.cooperativaId ?? inferred?.cooperativaId ?? localSafe.cooperativaId,
     cooperativaCnpj: parsed.cooperativaCnpj ?? localSafe.cooperativaCnpj,
     role: parsed.role ? normalizeUserRole(parsed.role) : inferred?.role ?? localSafe.role,
+    responsavelPrincipal: parsed.responsavelPrincipal ?? localSafe.responsavelPrincipal,
+    funcao: parsed.responsavelPrincipal !== undefined ? parsed.funcao : parsed.funcao ?? localSafe.funcao,
   };
   return {
     ...merged,
