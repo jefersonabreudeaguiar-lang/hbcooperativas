@@ -15,6 +15,8 @@ import { Button } from "@/components/ui/Button";
 import { Input, Label } from "@/components/ui/Form";
 import { AlertBanner } from "@/components/ui/AlertBanner";
 import { useAppDataSelectorWhenActive } from "@/hooks/useAppData";
+import { useContaCoopDescontosRevisionWhenLive } from "@/hooks/useContaCoopDescontosRevision";
+import { cooperadoLeituraFinanceiraExibicao } from "@/lib/cooperado/cooperadoLeituraFinanceiraExibicao";
 import { useCooperadoTabPanelActive } from "@/hooks/useCooperadoTabPanelActive";
 import { usePermissions } from "@/hooks/usePermissions";
 import { getUserCooperativaId, normalizeCnpj } from "@/utils/cooperativa";
@@ -573,6 +575,20 @@ function ContaCoopContent() {
   }, [cooperadosAtivos, limites, cnpj, limitesPorCooperado]);
 
   const limitesLinhasRender = useDeferredValue(limitesLinhasCooperados);
+  const mostrarReceberFicha = tabActive && tab === "limites" && !isV2HbOnlyClient();
+  const descontosRevision = useContaCoopDescontosRevisionWhenLive(mostrarReceberFicha);
+  const receberFichaPorCooperado = useAppDataSelectorWhenActive(
+    mostrarReceberFicha,
+    (data) => {
+      const coopId = user ? getUserCooperativaId(user, data) : undefined;
+      if (!coopId) return {};
+      return Object.fromEntries(cooperadoIdsAtivos.map((id) => [
+        id,
+        Math.round(cooperadoLeituraFinanceiraExibicao(data, id, coopId).valorLiquido * 100),
+      ]));
+    },
+    [cooperadoIdsAtivos, user?.id, user?.cooperativaId, descontosRevision]
+  );
 
   useEffect(() => {
     if (!cooperadoIdsAtivos.length) return;
@@ -1678,8 +1694,8 @@ function ContaCoopContent() {
                   </>
                 ) : (
                   <>
-                    <strong className="text-gray-900">Crédito (ficha)</strong> = valor bruto da ficha nos meses em
-                    aberto (nuvem) (operacional + notas), mesma base do painel HB e da tela do cooperado após sync.
+                    <strong className="text-gray-900">Crédito (ficha)</strong> é a base do limite HB.{" "}
+                    <strong className="text-gray-900">A receber</strong> é o valor líquido da ficha do cooperado.
                   </>
                 )}
               </p>
@@ -1699,7 +1715,7 @@ function ContaCoopContent() {
                   <tr>
                     <th className="p-3">Cooperado</th>
                     <th className="p-3">{isV2HbOnlyClient() ? "Valor bruto (ficha)" : "Crédito (ficha)"}</th>
-                    {isV2HbOnlyClient() ? <th className="p-3">A receber (coop.)</th> : null}
+                    <th className="p-3">A receber</th>
                     <th className="p-3">Liberado</th>
                     <th className="p-3">Usado</th>
                     <th className="p-3">Disponível</th>
@@ -1748,12 +1764,19 @@ function ContaCoopContent() {
                         ) : (
                           formatCentsBRL(baseCents)
                         )}
+                        {(l.manualValorBrutoCents ?? 0) > 0 && (
+                          <span className="mt-0.5 block text-xs text-gray-500">
+                            Base manual cadastrada: {formatCentsBRL(l.manualValorBrutoCents ?? 0)}
+                          </span>
+                        )}
                       </td>
-                      {isV2HbOnlyClient() ? (
-                        <td className="p-3 font-medium text-green-800">
-                          {aReceberV2Cents > 0 ? formatCentsBRL(aReceberV2Cents) : "—"}
-                        </td>
-                      ) : null}
+                      <td className="p-3 font-medium text-green-800">
+                        {isV2HbOnlyClient()
+                          ? formatCentsBRL(aReceberV2Cents)
+                          : receberFichaPorCooperado?.[l.cooperadoId] === undefined
+                            ? "—"
+                            : formatCentsBRL(receberFichaPorCooperado[l.cooperadoId])}
+                      </td>
                       <td className="p-3">
                         {isV2HbOnlyClient() && baseCents <= 0
                           ? "—"
@@ -1804,7 +1827,7 @@ function ContaCoopContent() {
                   })}
                   {!limitesLinhasRender.length && (
                     <tr>
-                      <td colSpan={7} className="p-6 text-center text-gray-500">
+                      <td colSpan={8} className="p-6 text-center text-gray-500">
                         Nenhum cooperado ativo.
                       </td>
                     </tr>
