@@ -13,10 +13,10 @@ export function isV2HbOnlyClient(): boolean {
 
 /** Home pós-login / guest redirect — não altera parceiro, contador, admin. */
 export function resolveAppHomePath(role: string, fallback = "/dashboard"): string {
-  if (!isV2HbOnlyClient()) return fallback;
   const r = String(role).trim().toLowerCase();
-  if (r === "cooperado") return "/dashboard";
   if (r === "parceiro") return "/mercado-parceiro";
+  if (!isV2HbOnlyClient()) return fallback;
+  if (r === "cooperado") return "/dashboard";
   if (r === "responsavel" || r === "tesoureiro") return "/conta-coop";
   return fallback;
 }
