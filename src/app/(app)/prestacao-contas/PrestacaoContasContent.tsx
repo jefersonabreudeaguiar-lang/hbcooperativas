@@ -24,7 +24,7 @@ import { AlertBanner } from "@/components/ui/AlertBanner";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { updateData, addAuditEntry, generateId, getData } from "@/services/dataStore";
 import { resolveCooperativaCnpj } from "@/services/notaPedidoCloudService";
-import { pushOperacionalToCloud } from "@/services/cooperativaSyncCloudService";
+import { pushOperacionalToCloud, syncOperacionalFromCloud } from "@/services/cooperativaSyncCloudService";
 import {
   adicionarNotasPrestacao,
   atualizarNotaPrestacao,
@@ -79,6 +79,7 @@ function ResponsavelView({ coopId, data }: { coopId: string; data: AppData }) {
   const [valorRepasse, setValorRepasse] = useState("");
   const [expandido, setExpandido] = useState<string | null>(null);
   const [publicando, setPublicando] = useState(false);
+  const [erroPublicacao, setErroPublicacao] = useState("");
   const [excluirPrestacaoTarget, setExcluirPrestacaoTarget] = useState<PrestacaoContas | null>(null);
   const [excluindo, setExcluindo] = useState(false);
 
@@ -95,7 +96,7 @@ function ResponsavelView({ coopId, data }: { coopId: string; data: AppData }) {
   const prestacoes = useMemo(() => prestacoesCooperativa(data, coopId), [data, coopId]);
 
   const enviarRepasse = () => {
-    if (!user) return;
+    if (!user || publicando) return;
     const coop = cooperados.find((c) => c.id === cooperadoId);
     const v = parseFloat(valorRepasse.replace(",", "."));
     if (!coop || !Number.isFinite(v) || v <= 0 || !historico.trim()) return;
@@ -126,6 +127,7 @@ function ResponsavelView({ coopId, data }: { coopId: string; data: AppData }) {
     setHistorico("");
     setValorRepasse("");
     setTipoRepasse("despesa");
+    void publicar();
   };
 
   const salvarCampoNota = (
@@ -182,10 +184,19 @@ function ResponsavelView({ coopId, data }: { coopId: string; data: AppData }) {
   const publicar = async () => {
     if (!user) return;
     setPublicando(true);
+    setErroPublicacao("");
     try {
       const d = getData();
       const cnpj = await resolveCooperativaCnpj(d, coopId, user);
-      if (cnpj) await pushOperacionalToCloud(cnpj, d, coopId, { authoritative: true });
+      if (!cnpj) throw new Error("Cooperativa indisponível.");
+      await pushOperacionalToCloud(cnpj, d, coopId, {
+        authoritative: true,
+        skipOperationalResetPush: true,
+        throwOnError: true,
+        skipBulkCooperadosCloudPush: true,
+      });
+    } catch {
+      setErroPublicacao("Repasse salvo neste dispositivo. Use Sincronizar nuvem para tentar enviá-lo novamente.");
     } finally {
       setPublicando(false);
     }
@@ -193,6 +204,7 @@ function ResponsavelView({ coopId, data }: { coopId: string; data: AppData }) {
 
   return (
     <div className="space-y-6">
+      {erroPublicacao && <AlertBanner variant="error" title="Envio à nuvem pendente">{erroPublicacao}</AlertBanner>}
       <Card title="Novo repasse — prestação de contas">
         <p className="text-sm text-gray-500 mb-4">
           Informe o cooperado, o tipo de repasse e o valor. O cooperado verá no início do app e enviará as fotos das notas.
@@ -228,8 +240,8 @@ function ResponsavelView({ coopId, data }: { coopId: string; data: AppData }) {
           <FormField label="Valor repassado (R$)" required>
             <Input type="number" step="0.01" min={0} value={valorRepasse} onChange={(e) => setValorRepasse(e.target.value)} />
           </FormField>
-          <Button onClick={enviarRepasse} className="w-full sm:w-auto">
-            <Send size={16} /> Enviar prestação
+          <Button onClick={enviarRepasse} disabled={publicando} className="w-full sm:w-auto">
+            <Send size={16} /> {publicando ? "Enviando…" : "Enviar prestação"}
           </Button>
         </div>
       </Card>
@@ -643,11 +655,22 @@ export default function PrestacaoContasPage() {
   const { user, isCooperado, cooperadoId } = usePermissions();
   const router = useRouter();
   const coopId = user && data ? getUserCooperativaId(user, data) : undefined;
+  const cnpj = user?.cooperativaCnpj;
 
   useEffect(() => {
     if (!user) return;
     if (!canUser(user, "prestacao_contas", "view")) router.replace("/dashboard");
   }, [user, router]);
+
+  useEffect(() => {
+    if (!user || !isCooperado || !coopId) return;
+    let active = true;
+    void (async () => {
+      const digits = cnpj || await resolveCooperativaCnpj(getData(), coopId, user);
+      if (active && digits) await syncOperacionalFromCloud(digits, { skipDestructiveReset: true });
+    })().catch(() => {});
+    return () => { active = false; };
+  }, [isCooperado, coopId, cnpj, user]);
 
   if (!data || !user || !canUser(user, "prestacao_contas", "view")) return null;
 

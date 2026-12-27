@@ -34,12 +34,22 @@ export function aplicarPrestacoesContasExcluidas(data: AppData): AppData {
 
 export function prestacoesDoCooperado(data: AppData, cooperadoId: string, cooperativaId?: string): PrestacaoContas[] {
   const excluidas = idsPrestacoesExcluidas(data, cooperativaId);
+  const titular = data.cooperados.find((c) => c.id === cooperadoId &&
+    (!cooperativaId || c.cooperativaId === cooperativaId));
+  const escopo = cooperativaId ?? titular?.cooperativaId;
+  const documento = titular?.cpfCnpj?.replace(/\D/g, "");
+  const ids = new Set([cooperadoId]);
+  if (escopo && documento && /^(\d{11}|\d{14})$/.test(documento)) {
+    for (const c of data.cooperados) {
+      if (c.cooperativaId === escopo && c.cpfCnpj?.replace(/\D/g, "") === documento) ids.add(c.id);
+    }
+  }
   return (data.prestacoesContas ?? [])
     .filter(
       (p) =>
         !excluidas.has(p.id) &&
-        p.cooperadoId === cooperadoId &&
-        (!cooperativaId || p.cooperativaId === cooperativaId)
+        ids.has(p.cooperadoId) &&
+        (!escopo || p.cooperativaId === escopo)
     )
     .map(normalizarPrestacaoContas)
     .sort((a, b) => prestacaoTime(b, "created") - prestacaoTime(a, "created"));
