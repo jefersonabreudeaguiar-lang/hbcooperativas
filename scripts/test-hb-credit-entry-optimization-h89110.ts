@@ -46,12 +46,12 @@ assert(hbEnabled.includes("seedSharedFromCache()"), "useHbCreditEnabled faz seed
 assert(hbEnabled.includes("if (seedSharedFromCache())"), "cache válido dispara re-render imediato");
 assert(hbEnabled.includes("ensureHbCreditStatusFetch"), "revalidação em background preservada");
 
-const page = read("src/app/(app)/minha-conta-coop/page.tsx");
+const page = read("src/app/(app)/minha-conta-coop/MinhaContaCoopContent.tsx");
 assert(page.includes("auxSyncEnabled"), "página defer aux sync até após fetchCreditAccount");
 assert(page.includes("notifyHbCreditAccountLoaded"), "página sinaliza account loaded");
 assert(page.includes("fetchCreditAccount"), "fetchCreditAccount preservado");
 const reloadBlock = page.match(
-  /const reload = useCallback\(async \(opts\?: \{ background\?: boolean \}\) => \{[\s\S]*?\}, \[cnpj, hbApiCooperadoId\]\);/
+  /const reload = useCallback\(async \(opts\?: \{ background\?: boolean \}\) => \{[\s\S]*?\}, \[cnpj, hbApiCooperadoId, v2HbOnly\]\);/
 );
 assert(Boolean(reloadBlock), "reload() presente");
 assert(
