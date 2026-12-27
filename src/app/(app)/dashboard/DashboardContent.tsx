@@ -93,6 +93,8 @@ import { useCooperadoInicioValorReceberCardState } from "@/hooks/useCooperadoIni
 import { useHbV2InicioValorReceberCard } from "@/hooks/useHbV2InicioValorReceberCard";
 import { AvisosInicioSection } from "@/components/comunicado/AvisosInicioSection";
 import { PrestacaoContasDashboardBanner } from "@/components/prestacao/PrestacaoContasDashboardBanner";
+import { getComunicadosCooperado } from "@/services/comunicadoService";
+import { prestacoesAtivasCooperado } from "@/services/prestacaoContasService";
 import { InicioResolvidosPanel } from "@/components/cooperado/InicioResolvidosPanel";
 import {
   resumoAssinaturaCadastroApp,
@@ -225,6 +227,39 @@ function EnviarFotoEntregaInicioCard({ onEnviar }: { onEnviar: () => void }) {
   );
 }
 
+function CooperadoMuralInicio() {
+  const { user, coopId, cooperadoId } = usePermissions();
+  const tabActive = useCooperadoTabPanelActive("/dashboard");
+  const titularId = user?.cooperadoId ?? cooperadoId;
+  const mural = useAppDataSelectorForDomainsWhenActive(
+    tabActive && Boolean(coopId && titularId),
+    ["operacional", "shell"],
+    (data) => {
+      if (!coopId || !titularId) return null;
+      return {
+        avisos: getComunicadosCooperado(data, coopId, cooperadoId ?? titularId).filter((aviso) => !aviso.virtual),
+        prestacoes: prestacoesAtivasCooperado(data, titularId, coopId),
+      };
+    },
+    [coopId, cooperadoId, titularId]
+  );
+
+  return (
+    <section aria-label="Mural da cooperativa" className="mb-5 max-w-3xl space-y-3">
+      <nav aria-label="Atalhos do mural" className="grid grid-cols-2 gap-2 sm:gap-3">
+        <Link href="/comunicados" className="rounded-xl border border-green-200 bg-white px-3 py-3 text-sm font-semibold text-green-900 hover:bg-green-50">
+          Avisos
+        </Link>
+        <Link href="/prestacao-contas" className="rounded-xl border border-green-200 bg-white px-3 py-3 text-sm font-semibold text-green-900 hover:bg-green-50">
+          Prestação de contas
+        </Link>
+      </nav>
+      {mural && <AvisosInicioSection comunicados={mural.avisos} hideWhenEmpty />}
+      {mural?.prestacoes.map((prestacao) => <PrestacaoContasDashboardBanner key={prestacao.id} prestacao={prestacao} />)}
+    </section>
+  );
+}
+
 function CooperadoDashboard() {
   const { user } = useAuth();
   const cnpj = normalizeCnpj(user?.cooperativaCnpj ?? "");
@@ -233,6 +268,7 @@ function CooperadoDashboard() {
   if (user && shouldRenderCooperadoJefersonRebuildShell("inicio", user)) {
     return (
       <CooperadoInicioSafeRoot>
+        <CooperadoMuralInicio />
         {avisoExtrato}
         <CooperadoJefersonRebuildTabCorpo tab="inicio" user={user} />
       </CooperadoInicioSafeRoot>
@@ -241,12 +277,13 @@ function CooperadoDashboard() {
   if (user && isCooperadoJefersonRebuildInicioAtivo(user)) {
     return (
       <CooperadoInicioSafeRoot>
+        <CooperadoMuralInicio />
         {avisoExtrato}
         <CooperadoJefersonRebuildInicioPage user={user} />
       </CooperadoInicioSafeRoot>
     );
   }
-  return <>{avisoExtrato}<CooperadoDashboardMain /></>;
+  return <><CooperadoMuralInicio />{avisoExtrato}<CooperadoDashboardMain /></>;
 }
 
 function CooperadoDashboardMain() {
@@ -652,16 +689,6 @@ function CooperadoDashboardMain() {
           v2HbOnly={v2HbOnly}
         />
         )}
-        {!v2HbOnly && (
-          <nav aria-label="Informações da cooperativa" className="mt-6 grid max-w-3xl gap-3 sm:grid-cols-2">
-            <Link href="/comunicados" className="rounded-xl border border-green-200 bg-white px-4 py-3 font-semibold text-green-800 hover:bg-green-50">
-              Avisos
-            </Link>
-            <Link href="/prestacao-contas" className="rounded-xl border border-green-200 bg-white px-4 py-3 font-semibold text-green-800 hover:bg-green-50">
-              Prestação de contas
-            </Link>
-          </nav>
-        )}
       </CooperadoInicioCooperadoLiveRoot>
     </CooperadoInicioSafeRoot>
   );
@@ -695,7 +722,6 @@ function CooperadoDashboardInicioView({
     rejeitadas,
     fotosEmAnalise,
     exibirCardAvulsosSeparado,
-    comunicados,
     pautasAbertas,
     resultadoVotacao,
     resolvidos,
@@ -748,9 +774,6 @@ function CooperadoDashboardInicioView({
       )}
 
       <CooperadoMensalidadesPagarPanel cooperadoId={cooperadoId} />
-
-      <AvisosInicioSection comunicados={comunicados} hideWhenEmpty />
-      <PrestacaoContasDashboardBanner prestacao={view.prestacao} />
 
       {exibirCardAvulsosSeparado && (
         <ValoresAvulsosDashboardCard cooperadoId={cooperadoId} cooperativaId={viewCoopId} />
