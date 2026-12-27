@@ -31,6 +31,9 @@ import {
 import { reconciliarFichaFromNotasConferidas } from "@/services/notaPedidoService";
 import { idsDuplicadosInconsistentesFichaCorrida } from "@/services/fichaCorridaPagamentoGuard";
 import { markHbStaleBeforeOperacionalUpload } from "@/modules/hb-credit/engine/operationalAuthoritativeCreditBaseChange";
+import { fetchCooperadosFromStorage } from "@/lib/supabase/cooperadosStorage";
+import { criarPrestacaoContas, TIPO_REPASSE_LABELS } from "@/services/prestacaoContasService";
+import type { AppData, PrestacaoContas } from "@/types";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -119,6 +122,45 @@ async function writeSync(request: Request) {
   }
 
   const section = String(body.section);
+  if (section === "prestacao") {
+    const p = body.payload as Partial<PrestacaoContas>;
+    if (typeof p.id !== "string" || !/^pc_[\w-]{1,90}$/.test(p.id) ||
+        typeof p.cooperadoId !== "string" || typeof p.historico !== "string" ||
+        !p.historico.trim() || p.historico.length > 2000 ||
+        !p.tipoRepasse || !Object.hasOwn(TIPO_REPASSE_LABELS, p.tipoRepasse) ||
+        typeof p.valorRepasse !== "number" || !Number.isFinite(p.valorRepasse) || p.valorRepasse <= 0) {
+      return NextResponse.json({ error: "Prestação inválida." }, { status: 400 });
+    }
+    const [existing, cooperados, { data: cooperativa }] = await Promise.all([
+      fetchOperacionalSync(supabase, cnpj),
+      fetchCooperadosFromStorage(supabase, cnpj, { complete: true }),
+      supabase.from("cooperativas").select("id").eq("cnpj", cnpj).maybeSingle(),
+    ]);
+    const cooperado = cooperados.find((c) => c.id === p.cooperadoId);
+    if (!existing || !cooperativa?.id) {
+      return NextResponse.json({ error: "Dados da cooperativa indisponíveis." }, { status: 503 });
+    }
+    if (existing.prestacoesContas?.some((item) => item.id === p.id)) {
+      return NextResponse.json({ success: true, section });
+    }
+    if (existing.fullReset || existing.prestacoesContasExcluidas?.some((item) => item.id === p.id)) {
+      return NextResponse.json({ error: "A prestação foi excluída ou a base está em restauração." }, { status: 409 });
+    }
+    if (!cooperado) return NextResponse.json({ error: "Cooperado não encontrado." }, { status: 404 });
+    const atualizadas = criarPrestacaoContas({ prestacoesContas: existing.prestacoesContas ?? [] } as AppData, {
+      id: p.id, cooperativaId: String(cooperativa.id), cooperadoId: cooperado.id,
+      cooperadoNome: cooperado.nomeCompleto, historico: p.historico, tipoRepasse: p.tipoRepasse,
+      valorRepasse: p.valorRepasse, responsavelId: guard.session?.sub ?? "",
+      responsavelNome: guard.session?.name ?? "",
+      createdAt: typeof p.createdAt === "string" && Number.isFinite(Date.parse(p.createdAt))
+        ? new Date(p.createdAt).toISOString() : undefined,
+    }).prestacoesContas;
+    const uploaded = await uploadOperacionalSync(supabase, cnpj, {
+      ...existing, prestacoesContas: atualizadas, updatedAt: new Date().toISOString(),
+    }, { existingOperacional: existing });
+    if (!uploaded.ok) return NextResponse.json({ error: uploaded.error }, { status: 500 });
+    return NextResponse.json({ success: true, section }, { status: 201 });
+  }
   if (section === "contratos") {
     const existing = await fetchContratosSync(supabase, cnpj);
     if (publicacaoContratosApagariaItens(existing, body.payload)) {

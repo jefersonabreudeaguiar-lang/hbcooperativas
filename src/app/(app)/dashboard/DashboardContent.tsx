@@ -94,7 +94,7 @@ import { useHbV2InicioValorReceberCard } from "@/hooks/useHbV2InicioValorReceber
 import { AvisosInicioSection } from "@/components/comunicado/AvisosInicioSection";
 import { PrestacaoContasDashboardBanner } from "@/components/prestacao/PrestacaoContasDashboardBanner";
 import { getComunicadosCooperado } from "@/services/comunicadoService";
-import { prestacoesAtivasCooperado } from "@/services/prestacaoContasService";
+import { prestacaoExigeAtencaoCooperado, prestacoesAtivasCooperado } from "@/services/prestacaoContasService";
 import { InicioResolvidosPanel } from "@/components/cooperado/InicioResolvidosPanel";
 import {
   resumoAssinaturaCadastroApp,
@@ -238,20 +238,33 @@ function CooperadoMuralInicio() {
       if (!coopId || !titularId) return null;
       return {
         avisos: getComunicadosCooperado(data, coopId, cooperadoId ?? titularId).filter((aviso) => !aviso.virtual),
-        prestacoes: prestacoesAtivasCooperado(data, titularId, coopId),
+        prestacoes: prestacoesAtivasCooperado(data, titularId, coopId).filter(prestacaoExigeAtencaoCooperado),
       };
     },
     [coopId, cooperadoId, titularId]
   );
 
+  const avisos = mural?.avisos.length ?? 0;
+  const pendencias = mural?.prestacoes.length ?? 0;
+
   return (
     <section aria-label="Mural da cooperativa" className="mb-5 max-w-3xl space-y-3">
       <nav aria-label="Atalhos do mural" className="grid grid-cols-2 gap-2 sm:gap-3">
-        <Link href="/comunicados" className="rounded-xl border border-green-200 bg-white px-3 py-3 text-sm font-semibold text-green-900 hover:bg-green-50">
-          Avisos
+        <Link href="/comunicados" className="flex flex-col gap-1 rounded-xl border border-green-200 bg-white px-3 py-3 text-sm font-semibold text-green-900 hover:bg-green-50">
+          <span>Avisos</span>
+          {avisos > 0 && (
+            <span className="w-fit rounded-full bg-amber-100 px-2 py-0.5 text-xs text-amber-950">
+              {avisos === 1 ? "1 aviso disponível" : `${avisos} avisos disponíveis`}
+            </span>
+          )}
         </Link>
-        <Link href="/prestacao-contas" className="rounded-xl border border-green-200 bg-white px-3 py-3 text-sm font-semibold text-green-900 hover:bg-green-50">
-          Prestação de contas
+        <Link href="/prestacao-contas" className="flex flex-col gap-1 rounded-xl border border-green-200 bg-white px-3 py-3 text-sm font-semibold text-green-900 hover:bg-green-50">
+          <span>Prestação de contas</span>
+          {pendencias > 0 && (
+            <span className="w-fit rounded-full bg-violet-100 px-2 py-0.5 text-xs text-violet-950">
+              {pendencias === 1 ? "1 prestação pendente" : `${pendencias} prestações pendentes`}
+            </span>
+          )}
         </Link>
       </nav>
       {mural && <AvisosInicioSection comunicados={mural.avisos} hideWhenEmpty />}

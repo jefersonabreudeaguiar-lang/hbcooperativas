@@ -208,6 +208,7 @@ export function criarPrestacaoContas(
     valorRepasse: number;
     responsavelId: string;
     responsavelNome: string;
+    createdAt?: string;
   }
 ): AppData {
   const now = new Date().toISOString();
@@ -222,10 +223,10 @@ export function criarPrestacaoContas(
     valorConferido: 0,
     status: "pendente",
     notas: [],
-    enviadoEm: now,
+    enviadoEm: input.createdAt ?? now,
     responsavelId: input.responsavelId,
     responsavelNome: input.responsavelNome,
-    createdAt: now,
+    createdAt: input.createdAt ?? now,
     updatedAt: now,
   };
   return { ...data, prestacoesContas: [prestacao, ...(data.prestacoesContas ?? [])] };

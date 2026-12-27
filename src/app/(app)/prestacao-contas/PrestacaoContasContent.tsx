@@ -24,6 +24,7 @@ import { AlertBanner } from "@/components/ui/AlertBanner";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { updateData, addAuditEntry, generateId, getData } from "@/services/dataStore";
 import { resolveCooperativaCnpj } from "@/services/notaPedidoCloudService";
+import { secureApiFetch } from "@/lib/security/clientSession";
 import { pushOperacionalToCloud, syncOperacionalFromCloud } from "@/services/cooperativaSyncCloudService";
 import {
   adicionarNotasPrestacao,
@@ -189,12 +190,20 @@ function ResponsavelView({ coopId, data }: { coopId: string; data: AppData }) {
       const d = getData();
       const cnpj = await resolveCooperativaCnpj(d, coopId, user);
       if (!cnpj) throw new Error("Cooperativa indisponível.");
-      await pushOperacionalToCloud(cnpj, d, coopId, {
-        authoritative: true,
-        skipOperationalResetPush: true,
-        throwOnError: true,
-        skipBulkCooperadosCloudPush: true,
-      });
+      for (const { id, cooperadoId, historico, tipoRepasse, valorRepasse, createdAt } of prestacoesCooperativa(d, coopId)) {
+        const response = await secureApiFetch("/api/cooperativa-sync", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            cnpj, section: "prestacao",
+            payload: { id, cooperadoId, historico, tipoRepasse, valorRepasse, createdAt },
+          }),
+        });
+        if (!response.ok) {
+          const result = await response.json().catch(() => null);
+          throw new Error(result?.error ?? "Não foi possível enviar à nuvem.");
+        }
+      }
     } catch {
       setErroPublicacao("Repasse salvo neste dispositivo. Use Sincronizar nuvem para tentar enviá-lo novamente.");
     } finally {
