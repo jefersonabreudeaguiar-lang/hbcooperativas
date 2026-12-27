@@ -14,15 +14,17 @@ import type { CooperadoFinanceiroRemoto } from "@/lib/cooperado/cooperadoFinance
 import type { AppData } from "@/types";
 import { inicioCardMotorFromParidadeFinanceiro } from "@/lib/cooperado/cooperadoInicioCardParidadeMotor";
 import { buildCooperadoHistoricoPagamentos } from "@/lib/cooperado/cooperadoPagamentosHistorico";
+import { hbCreditCreditoBaseReais } from "@/lib/hb-credit/hbCreditCreditoBaseCalculo";
 
 type CloudViews = {
   finance: CooperadoFinanceiroRemoto;
+  creditoBaseCents: number;
   coopNome: string;
   card: ReturnType<typeof inicioCardMotorFromParidadeFinanceiro>;
 };
 const inflight = new Map<string, Promise<CloudViews>>();
 
-async function read(cnpj: string, cooperadoId: string): Promise<CloudViews> {
+async function readCloudData(cnpj: string) {
   const sb = getSupabaseAdmin();
   if (!sb) throw new Error("Nuvem indisponível");
   const [{ data: rows, error }, cooperados, op, table] = await Promise.all([
@@ -33,7 +35,7 @@ async function read(cnpj: string, cooperadoId: string): Promise<CloudViews> {
   ]);
   if (error || !rows?.length || !op) throw new Error("Dados financeiros indisponíveis");
   const coop = cooperativaFromCloudRow(rows[0] as Record<string, unknown>);
-  let data: AppData = {
+  const data: AppData = {
     ...emptyInitialData,
     cooperativas: [coop], cooperados: cooperados.map((c) => ({ ...c, cooperativaId: coop.id })),
     notasPedido: table.notas.map((n) => ({ ...n, cooperativaId: n.cooperativaId ?? coop.id })),
@@ -43,6 +45,19 @@ async function read(cnpj: string, cooperadoId: string): Promise<CloudViews> {
     mensalidades: op.mensalidades ?? [], config: { ...emptyInitialData.config, ...op.config },
     notasPedidoExcluidas: op.notasPedidoExcluidas ?? [],
   };
+  return { sb, coop, data };
+}
+
+const cloudDataInFlight = new Map<string, Promise<Awaited<ReturnType<typeof readCloudData>>>>();
+
+async function read(cnpj: string, cooperadoId: string): Promise<CloudViews> {
+  let cloud = cloudDataInFlight.get(cnpj);
+  if (!cloud) {
+    cloud = readCloudData(cnpj).finally(() => cloudDataInFlight.delete(cnpj));
+    cloudDataInFlight.set(cnpj, cloud);
+  }
+  const { sb, coop, data: snapshot } = await cloud;
+  let data = snapshot;
   const canon = resolverCooperadoIdCanonico(data, cooperadoId, coop.id);
   const aliases = data.cooperados.filter((c) => resolverCooperadoIdCanonico(data, c.id, coop.id) === canon).map((c) => c.id);
   data = cooperadoFinanceiroScopedData(data, canon, coop.id);
@@ -70,6 +85,7 @@ async function read(cnpj: string, cooperadoId: string): Promise<CloudViews> {
   }
   const paridade = leituraFinanceiraParidadeCooperado(data, canon, coop.id);
   return {
+    creditoBaseCents: Math.round(hbCreditCreditoBaseReais(data, canon, coop.id) * 100),
     finance: { cooperadoId: canon, cooperativaId: coop.id, fetchedAt: new Date().toISOString(), paridade,
       historicoPagamentos: buildCooperadoHistoricoPagamentos(data, canon, coop.id),
       entregasPorMes: meses.slice().reverse().map((mes) => ({

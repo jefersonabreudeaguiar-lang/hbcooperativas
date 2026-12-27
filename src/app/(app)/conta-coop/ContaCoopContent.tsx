@@ -14,10 +14,8 @@ import { Card, StatCard } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
 import { Input, Label } from "@/components/ui/Form";
 import { AlertBanner } from "@/components/ui/AlertBanner";
-import { useAppDataSelectorForDomainsWhenActive, useAppDataSelectorWhenActive } from "@/hooks/useAppData";
-import { responsavelFichaAppDataDomains } from "@/lib/responsavel/responsavelGestaoLeitura";
-import { useContaCoopDescontosRevisionWhenLive } from "@/hooks/useContaCoopDescontosRevision";
-import { cooperadoLeituraFinanceiraExibicao } from "@/lib/cooperado/cooperadoLeituraFinanceiraExibicao";
+import { useAppDataSelectorWhenActive } from "@/hooks/useAppData";
+import { secureApiFetch } from "@/lib/security/clientSession";
 import { useCooperadoTabPanelActive } from "@/hooks/useCooperadoTabPanelActive";
 import { usePermissions } from "@/hooks/usePermissions";
 import { getUserCooperativaId, normalizeCnpj } from "@/utils/cooperativa";
@@ -577,62 +575,45 @@ function ContaCoopContent() {
 
   const limitesLinhasRender = useDeferredValue(limitesLinhasCooperados);
   const mostrarReceberFicha = tabActive && tab === "limites" && !isV2HbOnlyClient();
-  const descontosRevision = useContaCoopDescontosRevisionWhenLive(mostrarReceberFicha);
-  const receberFichaData = useAppDataSelectorForDomainsWhenActive(
-    mostrarReceberFicha,
-    responsavelFichaAppDataDomains(false),
-    (data) => ({ data }),
-    [descontosRevision]
-  );
-  const receberFichaCoopId = user && receberFichaData
-    ? getUserCooperativaId(user, receberFichaData.data)
-    : undefined;
-  const [receberFicha, setReceberFicha] = useState<{
-    snapshot: typeof receberFichaData;
-    coopId: string;
-    ids: typeof cooperadoIdsAtivos;
-    valores: Record<string, number>;
+  const [fichasHb, setFichasHb] = useState<{
+    contexto: string;
+    valores: Record<string, { baseCents: number; receberCents: number }>;
   } | null>(null);
-  const receberFichaPorCooperado =
-    receberFicha?.snapshot === receberFichaData &&
-    receberFicha?.coopId === receberFichaCoopId &&
-    receberFicha?.ids === cooperadoIdsAtivos
-      ? receberFicha?.valores
-      : undefined;
+  const contextoFichas = cnpj + ":" + (user?.id ?? "");
+  const fichasPorCooperado = fichasHb?.contexto === contextoFichas ? fichasHb.valores : undefined;
 
   useEffect(() => {
-    if (!receberFichaData || !receberFichaCoopId || !cooperadoIdsAtivos.length) return;
-    const { data } = receberFichaData;
-    const coopId = receberFichaCoopId;
-    const valores: Record<string, number> = {};
-    let index = 0;
+    if (!mostrarReceberFicha || cnpj.length !== 14 || !cooperadoIdsAtivos.length) return;
+    const controller = new AbortController();
     let timer: number;
-
-    // Cede o navegador entre fichas para que a navegação continue respondendo.
-    function calcularLote() {
-      const inicio = performance.now();
-      do {
-        const id = cooperadoIdsAtivos[index++];
-        const { valorLiquido } = cooperadoLeituraFinanceiraExibicao(data, id, coopId);
-        valores[id] = valorLiquido > 0.005 ? Math.round(valorLiquido * 100) : 0;
-      } while (index < cooperadoIdsAtivos.length && performance.now() - inicio < 8);
-
-      if (index < cooperadoIdsAtivos.length) {
-        timer = window.setTimeout(calcularLote, 0);
-        return;
+    async function atualizarFichas() {
+      for (let offset = 0; offset < cooperadoIdsAtivos.length && !controller.signal.aborted; offset += 8) {
+        const ids = cooperadoIdsAtivos.slice(offset, offset + 8);
+        const query = new URLSearchParams({ cnpj, view: "fichas", cooperadoIds: ids.join(",") });
+        try {
+          const response = await secureApiFetch("/api/credit/limites?" + query, {
+            cache: "no-store",
+            signal: controller.signal,
+          });
+          if (!response.ok) break;
+          const { fichas } = await response.json() as { fichas: NonNullable<typeof fichasHb>["valores"] };
+          if (controller.signal.aborted) return;
+          startTransition(() => setFichasHb((prev) => ({
+            contexto: contextoFichas,
+            valores: { ...(prev?.contexto === contextoFichas ? prev.valores : {}), ...fichas },
+          })));
+        } catch {
+          break;
+        }
       }
-      startTransition(() => setReceberFicha({
-        snapshot: receberFichaData,
-        coopId,
-        ids: cooperadoIdsAtivos,
-        valores,
-      }));
+      if (!controller.signal.aborted) timer = window.setTimeout(atualizarFichas, 30_000);
     }
-
-    timer = window.setTimeout(calcularLote, 0);
-    return () => window.clearTimeout(timer);
-  }, [receberFichaData, receberFichaCoopId, cooperadoIdsAtivos]);
-
+    void atualizarFichas();
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [mostrarReceberFicha, cnpj, contextoFichas, cooperadoIdsAtivos]);
   useEffect(() => {
     if (!cooperadoIdsAtivos.length) return;
     setLimites((prev) => mergeLimitesCooperado(prev, [], cooperadoIdsAtivos));
@@ -1773,7 +1754,8 @@ function ContaCoopContent() {
                     const baseCents = isV2HbOnlyClient()
                       ? resolveBrutoFichaHbV2Cents(l, brutoFichaPlanoCents ?? null)
                       : creditosBaseColetivo[l.cooperadoId] ?? 0;
-                    const exib = valoresLimiteExibidos(l, baseCents, brutoFichaPlanoCents);
+                    const fichaHb = fichasPorCooperado?.[l.cooperadoId];
+                    const exib = valoresLimiteExibidos(l, fichaHb?.baseCents ?? baseCents, brutoFichaPlanoCents);
                     const paridadeV2 = isV2HbOnlyClient()
                       ? hbCreditCooperadoInicioV2Totais(l, {
                           brutoFichaPlanoCents,
@@ -1805,7 +1787,7 @@ function ContaCoopContent() {
                             </span>
                           </span>
                         ) : (
-                          formatCentsBRL(baseCents)
+                          fichaHb ? formatCentsBRL(fichaHb.baseCents) : "—"
                         )}
                         {isV2HbOnlyClient() && (l.manualValorBrutoCents ?? 0) > 0 && (
                           <span className="mt-0.5 block text-xs text-gray-500">
@@ -1816,9 +1798,9 @@ function ContaCoopContent() {
                       <td className="p-3 font-medium text-green-800">
                         {isV2HbOnlyClient()
                           ? formatCentsBRL(aReceberV2Cents)
-                          : receberFichaPorCooperado?.[l.cooperadoId] === undefined
+                          : !fichaHb
                             ? "—"
-                            : formatCentsBRL(receberFichaPorCooperado[l.cooperadoId])}
+                            : formatCentsBRL(fichaHb.receberCents)}
                       </td>
                       <td className="p-3">
                         {isV2HbOnlyClient() && baseCents <= 0

@@ -20,6 +20,7 @@ import { requireCreditApi, requireCreditCnpj, requireCreditStaff } from "@/lib/s
 import { normalizeCnpj } from "@/utils/cooperativa";
 import { validateCreditosBaseCents } from "@/modules/hb-credit/engine/creditBaseValidation";
 import { reaisToCents } from "@/modules/hb-credit/engine/money";
+import { fetchCooperadoFinanceiroCloudViews } from "@/lib/cooperado/server/cooperadoFinanceiroRemoto";
 
 /** Sync completo (persist/resync) pode chamar BIC para muitos cooperados. */
 export const maxDuration = 300;
@@ -40,6 +41,20 @@ export async function GET(request: Request) {
   if (searchParams.get("view") === "revision") {
     const revision = await getHbCreditLimitesRevision(gate.ctx.supabase, cnpj);
     return NextResponse.json({ ok: true, revision });
+  }
+
+  if (searchParams.get("view") === "fichas") {
+    const ids = [...new Set((searchParams.get("cooperadoIds") ?? "").split(",").filter(Boolean))];
+    if (!ids.length || ids.length > 8 || ids.some((id) => !/^[\w-]{1,100}$/.test(id))) {
+      return NextResponse.json({ error: "Informe até oito cooperados." }, { status: 400 });
+    }
+    const resultados = await Promise.allSettled(ids.map(async (id) => {
+      const { finance, creditoBaseCents } = await fetchCooperadoFinanceiroCloudViews(cnpj, id);
+      const valor = finance.paridade.valorLiquido;
+      return [id, { baseCents: creditoBaseCents, receberCents: valor > 0.005 ? Math.round(valor * 100) : 0 }] as const;
+    }));
+    const fichas = Object.fromEntries(resultados.flatMap((result) => result.status === "fulfilled" ? [result.value] : []));
+    return NextResponse.json({ fichas }, { headers: { "Cache-Control": "private, no-store" } });
   }
 
   const actorId = gate.ctx.session?.sub ?? "system";
