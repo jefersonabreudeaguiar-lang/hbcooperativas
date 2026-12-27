@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, CheckCircle2, Loader2, Store } from "lucide-react";
+import { ArrowLeft, Loader2, Store } from "lucide-react";
+import { HbPaymentReceipt } from "@/components/hb-credit/HbPaymentReceipt";
 import { CreditFeatureGate } from "@/components/hb-credit/CreditFeatureGate";
 import { Button } from "@/components/ui/Button";
 import {
@@ -17,7 +18,7 @@ import {
   type HbCreditMercadoCobrancaDraft,
 } from "@/lib/hb-credit/hbCreditMercadoCobrancaDraft";
 import { gerarQrDataUrl } from "@/lib/hb-credit/gerarQrDataUrl";
-import { formatCpfCnpj, formatDateTime, cn } from "@/utils/format";
+import { cn } from "@/utils/format";
 
 const pageBg =
   "min-h-[100dvh] flex flex-col bg-gradient-to-b from-emerald-50 via-green-50/95 to-emerald-100/80 text-gray-900";
@@ -26,9 +27,9 @@ type PagamentoOk = {
   amountCents: number;
   descricao?: string;
   cooperadoNome: string;
-  cooperadoCpf: string;
   receiptCode: string | null;
-  paidAt: string;
+  paidAt?: string;
+  transactionId?: string;
 };
 
 export default function MercadoCobrarQrPage() {
@@ -83,54 +84,38 @@ function MercadoCobrarQrContent() {
     let cancelled = false;
     setAguardando(true);
 
-    const aplicarPago = (status: Awaited<ReturnType<typeof pollCreditIntentPayment>>, full = false) => {
-      if (status.payment || status.status === "confirmada") {
-        const pay = status.payment;
-        clearHbCreditMercadoCobrancaDraft();
-        setPago({
-          amountCents: status.amountCents,
-          descricao: status.descricao ?? draft.descricao,
-          cooperadoNome: pay?.cooperadoNome ?? "Cooperado",
-          cooperadoCpf: pay?.cooperadoCpf ?? "",
-          receiptCode: pay?.receiptCode ?? null,
-          paidAt: pay?.paidAt ?? new Date().toISOString(),
-        });
-        setAguardando(false);
-        if (!full && pay && pay.cooperadoNome === "Cooperado") {
-          void pollCreditIntentPayment(draft.intentId, { full: true })
-            .then((detalhe) => {
-              if (cancelled || !detalhe.payment) return;
-              setPago((prev) =>
-                prev
-                  ? {
-                      ...prev,
-                      cooperadoNome: detalhe.payment!.cooperadoNome || prev.cooperadoNome,
-                      cooperadoCpf: detalhe.payment!.cooperadoCpf || prev.cooperadoCpf,
-                      receiptCode: detalhe.payment!.receiptCode ?? prev.receiptCode,
-                    }
-                  : prev
-              );
-            })
-            .catch(() => {});
-        }
-        return true;
-      }
-      return false;
-    };
-
+    let consultaEmAndamento = false;
     const verificar = async (full = false) => {
+      if (cancelled || consultaEmAndamento) return;
+      consultaEmAndamento = true;
       try {
-        const status = await pollCreditIntentPayment(draft.intentId, { lite: !full, full });
+        let status = await pollCreditIntentPayment(draft.intentId, { lite: !full, full });
+        if (!full && (status.status === "confirmada" || status.payment) &&
+            (!status.payment || status.payment.cooperadoNome === "Cooperado")) {
+          status = await pollCreditIntentPayment(draft.intentId, { full: true });
+        }
         if (cancelled) return;
-        if (aplicarPago(status, full)) return;
-
-        if (status.status === "expirada" || status.status === "cancelada") {
+        const pay = status.payment;
+        if (pay) {
+          clearHbCreditMercadoCobrancaDraft();
+          setPago({
+            amountCents: status.amountCents,
+            descricao: status.descricao ?? draft.descricao,
+            cooperadoNome: pay.cooperadoNome,
+            receiptCode: pay.receiptCode,
+            paidAt: pay.paidAt,
+            transactionId: pay.transacaoId,
+          });
+          setAguardando(false);
+        } else if (status.status === "expirada" || status.status === "cancelada") {
           clearHbCreditMercadoCobrancaDraft();
           setError(status.status === "expirada" ? "Cobrança expirada." : "Cobrança cancelada.");
           setAguardando(false);
         }
       } catch {
-        /* continua polling */
+        // A próxima consulta pode recuperar o lançamento confirmado.
+      } finally {
+        consultaEmAndamento = false;
       }
     };
 
@@ -179,18 +164,16 @@ function MercadoCobrarQrContent() {
   if (pago) {
     return (
       <div className={pageBg}>
-        <div className="flex flex-1 flex-col items-center justify-center px-8 text-center">
-          <CheckCircle2 className="h-16 w-16 text-emerald-600" strokeWidth={1.5} />
-          <p className="mt-6 text-sm font-medium uppercase tracking-wider text-emerald-800">Pagamento recebido</p>
-          <p className="mt-2 text-4xl font-bold tabular-nums text-gray-900">{formatCentsBRL(pago.amountCents)}</p>
-          <p className="mt-4 text-lg font-medium text-gray-900">{pago.cooperadoNome}</p>
-          {pago.cooperadoCpf && (
-            <p className="mt-1 text-sm text-gray-600 tabular-nums">{formatCpfCnpj(pago.cooperadoCpf)}</p>
-          )}
-          <div className="mt-6 space-y-1 text-sm text-gray-600">
-            {pago.receiptCode && <p>Comprovante {pago.receiptCode}</p>}
-            <p>{formatDateTime(pago.paidAt)}</p>
-          </div>
+        <div className="flex flex-1 items-center px-4 py-6">
+          <HbPaymentReceipt receipt={{
+            amountCents: pago.amountCents,
+            payer: pago.cooperadoNome,
+            receiver: draft?.parceiroNome ?? "Mercado parceiro",
+            code: pago.receiptCode,
+            paidAt: pago.paidAt,
+            transactionId: pago.transactionId,
+            description: pago.descricao,
+          }} />
         </div>
         <div className="p-6 pb-10">
           <Button

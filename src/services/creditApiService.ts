@@ -483,6 +483,8 @@ export type AuthorizeCreditPaymentResult = {
   error?: string;
   receiptCode?: string;
   transacaoId?: string;
+  paidAt?: string;
+  cashbackAppliedCents?: number;
   disponivelAposCents?: number;
   financeiroConfirmado?: boolean;
   projecaoPendente?: boolean;

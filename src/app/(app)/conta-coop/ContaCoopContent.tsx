@@ -808,21 +808,6 @@ function ContaCoopContent() {
         };
       }
       const eff = resolveLimiteHbCooperadoEfetivo(limite, baseV2, tetoPct, libPct);
-      if (!isV2HbOnlyClient()) {
-        const liberadoGravado = Math.max(0, limite.limiteLiberadoCents ?? 0);
-        const usadoGravado = Math.max(0, limite.valorUsadoCents ?? 0);
-        if (liberadoGravado > 0 || usadoGravado > 0) {
-          const disponivelGravado = Math.max(
-            0,
-            limite.valorDisponivelCents ?? computeDisponivel(liberadoGravado, usadoGravado)
-          );
-          return {
-            liberado: liberadoGravado,
-            usado: usadoGravado,
-            disponivel: disponivelGravado,
-          };
-        }
-      }
       return {
         liberado: eff.limiteLiberadoCents,
         usado: eff.valorUsadoCents,
@@ -1755,7 +1740,7 @@ function ContaCoopContent() {
                       ? resolveBrutoFichaHbV2Cents(l, brutoFichaPlanoCents ?? null)
                       : creditosBaseColetivo[l.cooperadoId] ?? 0;
                     const fichaHb = fichasPorCooperado?.[l.cooperadoId];
-                    const exib = valoresLimiteExibidos(l, fichaHb?.baseCents ?? baseCents, brutoFichaPlanoCents);
+                    const exib = valoresLimiteExibidos(l, isV2HbOnlyClient() ? baseCents : fichaHb?.baseCents ?? 0, brutoFichaPlanoCents);
                     const paridadeV2 = isV2HbOnlyClient()
                       ? hbCreditCooperadoInicioV2Totais(l, {
                           brutoFichaPlanoCents,

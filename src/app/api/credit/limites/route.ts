@@ -12,7 +12,6 @@ import {
   setLimiteCooperado,
   setTetoGlobalPercent,
   resolveCreditosBaseForLiberacaoColetiva,
-  listLimitesCooperados,
   setManualValorBrutoCooperado,
 } from "@/lib/supabase/contaCoopStorage";
 import { isV2HbOnlyServer } from "@/lib/hb-credit/hbCreditV2LimiteBase";
@@ -21,6 +20,7 @@ import { normalizeCnpj } from "@/utils/cooperativa";
 import { validateCreditosBaseCents } from "@/modules/hb-credit/engine/creditBaseValidation";
 import { reaisToCents } from "@/modules/hb-credit/engine/money";
 import { fetchCooperadoFinanceiroCloudViews } from "@/lib/cooperado/server/cooperadoFinanceiroRemoto";
+import { fetchCooperadosFromStorage } from "@/lib/supabase/cooperadosStorage";
 
 /** Sync completo (persist/resync) pode chamar BIC para muitos cooperados. */
 export const maxDuration = 300;
@@ -195,11 +195,8 @@ export async function POST(request: Request) {
 
     if (action === "set_teto") {
     const tetoPercent = Number(body?.tetoPercentual ?? body?.tetoPercent ?? 0);
-    const idsTeto = Object.keys(clientCreditosBaseCents);
-    const cooperadoIdsTeto =
-      idsTeto.length > 0
-        ? idsTeto
-        : (await listLimitesCooperados(gate.ctx.supabase, cnpj)).map((l) => l.cooperadoId);
+    const cooperados = await fetchCooperadosFromStorage(gate.ctx.supabase, cnpj, { complete: true });
+    const cooperadoIdsTeto = cooperados.filter((c) => c.status === "ativo").map((c) => c.id);
     const basesTeto = await basesOrErrorResponse(cooperadoIdsTeto);
     if ("errorResponse" in basesTeto) return basesTeto.errorResponse;
     const creditosBaseCents = basesTeto.creditosBaseCents;

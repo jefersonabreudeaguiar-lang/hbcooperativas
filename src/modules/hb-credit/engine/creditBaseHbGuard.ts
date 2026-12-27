@@ -104,24 +104,17 @@ export function resolveLimiteHbCooperadoEfetivo(
   const usado = Math.max(0, Math.round(limite.valorUsadoCents));
   const base = Math.max(0, Math.round(creditoBaseAuthoritativeCents));
 
-  let effectiveReleased = released;
-
-  if (base === 0) {
-    effectiveReleased = released;
-  } else {
-    const tetoPct =
-      Number.isFinite(tetoPercent) && tetoPercent > 0 && tetoPercent <= 100 ? tetoPercent : 100;
-    const libPct =
-      liberacaoPercent != null &&
-      Number.isFinite(liberacaoPercent) &&
-      liberacaoPercent > 0 &&
-      liberacaoPercent <= 100
-        ? liberacaoPercent
-        : tetoPct;
-    const releasePct = Math.min(tetoPct, libPct);
-    const capCents = calcLimiteFromPercentual(base, releasePct);
-    effectiveReleased = Math.min(released, capCents);
-  }
+  const tetoPct =
+    Number.isFinite(tetoPercent) && tetoPercent >= 0 && tetoPercent <= 100 ? tetoPercent : 0;
+  const libPct =
+    liberacaoPercent != null &&
+    Number.isFinite(liberacaoPercent) &&
+    liberacaoPercent >= 0 &&
+    liberacaoPercent <= 100
+      ? liberacaoPercent
+      : tetoPct;
+  const capCents = calcLimiteFromPercentual(base, Math.min(tetoPct, libPct));
+  const effectiveReleased = Math.max(usado, Math.min(released, capCents));
 
   return {
     ...limite,

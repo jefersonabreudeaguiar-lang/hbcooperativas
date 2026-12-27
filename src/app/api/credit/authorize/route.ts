@@ -146,8 +146,15 @@ export async function POST(request: Request) {
     void aplicarFichaPlanoAposUsoCreditoHb(supabase, cnpj, cooperadoId, actorId).catch(() => {});
   }
 
+  const { data: receiptTransaction } = await supabase
+    .from("hb_credit_transactions")
+    .select("created_at")
+    .eq("cooperative_cnpj", cnpj)
+    .eq("id", result.transacaoId)
+    .maybeSingle();
   return NextResponse.json({
     ...result,
+    paidAt: receiptTransaction?.created_at,
     ok: true,
     financeiroConfirmado: true,
     projecaoPendente: true,

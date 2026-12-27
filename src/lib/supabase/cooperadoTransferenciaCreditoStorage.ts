@@ -380,6 +380,7 @@ export async function authorizeCooperadoTransferPayment(
   | {
       ok: true;
       receiptCode: string;
+      paidAt?: string;
       disponivelAposCents: number;
       duplicate?: boolean;
       cooperadoTransfer: true;
@@ -433,7 +434,7 @@ export async function authorizeCooperadoTransferPayment(
 
   const { data: intentRow } = await supabase
     .from("hb_credit_cooperado_transfer_intents")
-    .select("receiver_cooperado_id")
+    .select("receiver_cooperado_id,confirmed_at")
     .eq("id", input.intentId)
     .maybeSingle();
   const receiverCooperadoId = intentRow ? String(intentRow.receiver_cooperado_id ?? "") : "";
@@ -444,6 +445,7 @@ export async function authorizeCooperadoTransferPayment(
   return {
     ok: true,
     receiptCode: result.receipt_code ?? receiptCode,
+    paidAt: intentRow?.confirmed_at ? String(intentRow.confirmed_at) : undefined,
     disponivelAposCents: Number(result.disponivel_apos_centavos ?? 0),
     duplicate: Boolean(result.duplicate),
     cooperadoTransfer: true,

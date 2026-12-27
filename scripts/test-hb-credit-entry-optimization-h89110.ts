@@ -29,8 +29,8 @@ assert(
 );
 assert(!accountRoute.includes("light read"), "account route sem fast/light read adicionado");
 assert(
-  read("src/lib/hb-credit/hbCreditAccountPersistencia.ts").includes("HB_CREDIT_ACCOUNT_STORAGE_VERSION = 5"),
-  "cache HB cooperado v5"
+  read("src/lib/hb-credit/hbCreditAccountPersistencia.ts").includes("HB_CREDIT_ACCOUNT_STORAGE_VERSION = 6"),
+  "cache HB cooperado invalida saldo calculado pelas regras antigas"
 );
 assert(
   read("src/components/hb-credit/HbCreditAccountPersistBootstrap.tsx").includes('"online"'),

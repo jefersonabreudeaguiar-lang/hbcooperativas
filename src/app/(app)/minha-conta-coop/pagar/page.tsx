@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, CheckCircle2, Loader2, Store, Users } from "lucide-react";
+import { ArrowLeft, Loader2, Store, Users } from "lucide-react";
 import { isCooperadoTransferIntentId } from "@/config/cooperadoTransferenciaCredito";
 import { CreditFeatureGate } from "@/components/hb-credit/CreditFeatureGate";
 import { CloudSessionGate } from "@/components/hb-credit/CloudSessionGate";
@@ -44,7 +44,7 @@ import {
 } from "@/modules/hb-credit/engine/paymentAffordability";
 import { cn } from "@/utils/format";
 import { resolveHbCreditApiCooperadoId } from "@/lib/hb-credit/resolveHbCreditApiCooperadoId";
-import { sharePaymentReceipt } from "@/lib/hb-credit/sharePaymentReceipt";
+import { HbPaymentReceipt, type HbPaymentReceiptData } from "@/components/hb-credit/HbPaymentReceipt";
 import {
   hbCooperadoFlowPage,
   hbCooperadoIconTile,
@@ -75,8 +75,7 @@ function HbCreditPagarContent() {
   const [payPin, setPayPin] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [success, setSuccess] = useState<{ receiptCode: string } | null>(null);
-  const [receiptShareMessage, setReceiptShareMessage] = useState("");
+  const [success, setSuccess] = useState<HbPaymentReceiptData | null>(null);
   const [contaLimite, setContaLimite] = useState<ContaCoopLimiteCooperado | null>(null);
   const [limiteContaRefreshing, setLimiteContaRefreshing] = useState(false);
   const payInFlightRef = useRef(false);
@@ -268,7 +267,16 @@ function HbCreditPagarContent() {
         useCashback: pagamentoCooperado ? false : useCashbackOnPay,
       });
 
-      setSuccess({ receiptCode: res.receiptCode ?? res.transacaoId ?? intent.id });
+      setSuccess({
+        amountCents: intent.amountCents,
+        payer: cooperadoNome,
+        receiver: res.receiverNome ?? res.parceiroNome ?? draft.parceiroNome,
+        paidAt: res.paidAt,
+        code: res.receiptCode,
+        transactionId: res.transacaoId ?? intent.id,
+        description: intent.descricao,
+        cashbackCents: res.cashbackAppliedCents,
+      });
       setPayPin("");
       try {
       if (typeof res.disponivelAposCents === "number") {
@@ -397,32 +405,9 @@ function HbCreditPagarContent() {
 
   if (success) {
     return (
-      <div className={hbCooperadoFlowPage}>
-        <div className="flex flex-1 flex-col items-center justify-center px-8 text-center">
-          <CheckCircle2 className="h-16 w-16 text-emerald-600" strokeWidth={1.5} />
-          <h1 className="mt-6 text-2xl font-semibold tracking-tight text-gray-900">Pagamento confirmado</h1>
-          <p className="mt-2 text-4xl font-bold tabular-nums text-gray-900">
-            {formatCentsBRL(intent.amountCents)}
-          </p>
-          <p className="mt-1 text-sm text-gray-600">{draft.parceiroNome}</p>
-          <p className="mt-6 rounded-full bg-emerald-100 px-4 py-2 text-sm font-medium text-emerald-900">
-            Comprovante {success.receiptCode}
-          </p>
-          <p className="mt-3 text-xs text-gray-500">O mercado já foi avisado na hora.</p>
-        </div>
-        <div className="p-6 pb-10">
-          <Button variant="secondary" className="mb-3 w-full" onClick={async () => {
-            const text = ["HB Créditos — Comprovante", "Pagamento confirmado", `Valor: ${formatCentsBRL(intent.amountCents)}`, `Recebedor: ${draft.parceiroNome}`, `Cooperado: ${cooperadoNome}`, `Comprovante: ${success.receiptCode}`].join("\n");
-            try {
-              const result = await sharePaymentReceipt(text, success.receiptCode);
-              setReceiptShareMessage(result === "copied" ? "Comprovante copiado. Cole na conversa para compartilhar."
-                : result === "downloaded" ? "Comprovante baixado. Você pode anexar o arquivo na conversa."
-                : "");
-            } catch {
-              setReceiptShareMessage("Não foi possível preparar o comprovante. Tente novamente.");
-            }
-          }}>Compartilhar comprovante</Button>
-          {receiptShareMessage && <p role="status" className="mb-3 text-center text-sm text-gray-600">{receiptShareMessage}</p>}
+      <div className={cn(hbCooperadoFlowPage, "gap-4 px-4 py-6")}>
+        <HbPaymentReceipt receipt={success} />
+        <div className="mx-auto w-full max-w-md">
           <Button className={hbCooperadoPrimaryBtn} onClick={() => router.replace("/minha-conta-coop")}>
             Concluir
           </Button>

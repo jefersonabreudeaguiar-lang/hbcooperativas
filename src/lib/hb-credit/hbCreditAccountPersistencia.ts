@@ -3,7 +3,7 @@
  */
 import type { ContaCoopLimiteCooperado } from "@/modules/hb-credit/types";
 
-export const HB_CREDIT_ACCOUNT_STORAGE_VERSION = 5;
+export const HB_CREDIT_ACCOUNT_STORAGE_VERSION = 6;
 
 /** Cache antigo com conta “zerada” sem PIN — não exibir; força refetch na nuvem. */
 export function hbCreditAccountPersistidoEhShellVazio(snap: HbCreditAccountPersistido): boolean {

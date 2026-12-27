@@ -27,15 +27,7 @@ import {
 } from "@/lib/hb-credit/hbCreditCooperadoReceberDraft";
 import { formatCentsBRL } from "@/modules/hb-credit/engine/money";
 import { normalizeHbPaymentLimiteDisponivel } from "@/modules/hb-credit/engine/paymentAffordability";
-import { round2 } from "@/utils/calculations";
-import { getData, preloadAppData, updateData, waitForAppDataWarm } from "@/services/dataStore";
-import { pushOperacionalToCloud } from "@/services/cooperativaSyncCloudService";
-import { resolveCooperativaCnpj } from "@/services/notaPedidoCloudService";
-import {
-  CASHBACK_HB_CREDITO_MOTIVO_AVULSO,
-  criarValorAvulsoReceber,
-  temCashbackHbCreditoPendenteMes,
-} from "@/services/valoresAvulsosReceberService";
+import { getData, preloadAppData, waitForAppDataWarm } from "@/services/dataStore";
 import type { ContaCoopLedgerEntry, ContaCoopLimiteCooperado } from "@/modules/hb-credit/types";
 import { FINANCIAL_PIN_MIN_LENGTH } from "@/modules/hb-credit/config";
 import { formatLedgerEntryLabel } from "@/lib/hb-credit/ledgerLabels";
@@ -78,6 +70,7 @@ import { isV2HbOnlyClient } from "@/lib/product/v2HbOnly";
 import { hbCreditCooperadoInicioV2Totais } from "@/lib/hb-credit/hbCreditCooperadoInicioV2";
 import { HB_FICHA_PLANO_UPDATED_EVENT } from "@/lib/hb-credit/hbCreditFichaPlanoEvents";
 import { formatMesReferencia, getCurrentMesReferencia } from "@/utils/format";
+import { dispatchHbAReceberHibridoRefresh } from "@/lib/hb-credit/hbAReceberHibrido";
 import { useCooperadoFinanceiroRemoto } from "@/hooks/useCooperadoFinanceiroRemoto";
 import { useCooperadoTabPanelActive } from "@/hooks/useCooperadoTabPanelActive";
 
@@ -134,6 +127,7 @@ function MinhaContaCoopContent() {
   /** Aux syncs (ficha) só após o primeiro fetchCreditAccount — limite vem da nuvem + poll (aba Limites do responsável). */
   const [auxSyncEnabled, setAuxSyncEnabled] = useState(false);
   const auxEntrySignaledRef = useRef(false);
+  const cashbackOperationRef = useRef<{ scope: string; id: string } | null>(null);
   const createReceberIdempotencyRef = useRef<string | null>(null);
   const [valorReceberReais, setValorReceberReais] = useState("");
   const [descricaoReceber, setDescricaoReceber] = useState("");
@@ -205,12 +199,6 @@ function MinhaContaCoopContent() {
       hbCreditMesPrincipal(data, cooperadoId, coopId)
     );
   }, [data, cooperadoId, user]);
-
-  const cashbackJaNaFicha = useMemo(() => {
-    if (!data || !cooperadoId || !mesReferenciaReceber) return false;
-    const coopId = user ? getUserCooperativaId(user, data) : undefined;
-    return temCashbackHbCreditoPendenteMes(data, cooperadoId, mesReferenciaReceber, coopId);
-  }, [data, cooperadoId, mesReferenciaReceber, user]);
 
   const segmentTabs = useMemo(() => {
     const tabs: { id: Tab; label: string }[] = [
@@ -507,14 +495,12 @@ function MinhaContaCoopContent() {
   };
 
   const handleCashbackParaReceber = async () => {
-    if (!cnpj || !hbApiCooperadoId || !user || !data || !mesReferenciaReceber || busy || isOffline) return;
-    const coopId = getUserCooperativaId(user, data);
-    if (!coopId) return;
-    if (cashbackJaNaFicha) {
-      setError("Este cashback já está no valor a receber deste mês.");
-      return;
+    if (!cnpj || !hbApiCooperadoId || !user || busy || isOffline) return;
+    const mesReferencia = mesReferenciaReceber || getCurrentMesReferencia();
+    const scope = [cnpj, hbApiCooperadoId, mesReferencia].join(":");
+    if (cashbackOperationRef.current?.scope !== scope) {
+      cashbackOperationRef.current = { scope, id: "var_cb_" + crypto.randomUUID() };
     }
-    const valorAvulsoId = `var_cb_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     setBusy(true);
     setError("");
     setSuccess("");
@@ -522,35 +508,17 @@ function MinhaContaCoopContent() {
       const res = await convertCreditCashbackToReceivable({
         cnpj,
         cooperadoId: hbApiCooperadoId,
-        mesReferencia: mesReferenciaReceber,
-        valorAvulsoId,
+        mesReferencia,
+        valorAvulsoId: cashbackOperationRef.current.id,
       });
       const amountCents = res.amountCents ?? 0;
-      if (amountCents <= 0 && !res.idempotent) throw new Error("Não há cashback disponível.");
-      if (amountCents > 0 && !cashbackJaNaFicha) {
-        updateData((d) =>
-          criarValorAvulsoReceber(d, {
-            id: valorAvulsoId,
-            cooperativaId: coopId,
-            cooperadoId: cooperadoId ?? hbApiCooperadoId,
-            mesReferencia: mesReferenciaReceber,
-            motivo: CASHBACK_HB_CREDITO_MOTIVO_AVULSO,
-            valor: round2(amountCents / 100),
-            responsavel: cooperadoNome || user.name,
-          })
-        );
-        const d = getData();
-        const cnpjSync = await resolveCooperativaCnpj(d, coopId, user);
-        if (cnpjSync) {
-          await pushOperacionalToCloud(cnpjSync, d, coopId, { authoritative: true });
-        }
-      }
-      setSuccess(
-        `${formatCentsBRL(amountCents)} somado ao valor a receber (${mesReferenciaReceber}). Histórico: ${CASHBACK_HB_CREDITO_MOTIVO_AVULSO}.`
-      );
+      if (amountCents <= 0) throw new Error("Não há cashback disponível.");
+      cashbackOperationRef.current = null;
+      setSuccess(formatCentsBRL(amountCents) + " de cashback lançado na ficha.");
+      dispatchHbAReceberHibridoRefresh();
       await reload({ background: true });
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Não foi possível somar o cashback.");
+      setError(e instanceof Error ? e.message : "Não foi possível liberar o cashback.");
     } finally {
       setBusy(false);
     }
@@ -617,7 +585,7 @@ function MinhaContaCoopContent() {
     v2HbOnly && exibicaoFichaHb.brutoCents > 0 && exibicaoFichaHb.brutoCents !== baseManualCents;
   const cashback = account?.cashbackDisponivelCents ?? 0;
   const podeLiberarCashback =
-    cashback > 0 && !cashbackJaNaFicha && Boolean(mesReferenciaReceber) && !isOffline && !busy;
+    cashback > 0 && !isOffline && !busy;
   const pagamentoBloqueado = !hasPin || account?.bloqueado || isOffline;
 
   const criarCobrancaCooperado = async () => {
@@ -776,16 +744,10 @@ function MinhaContaCoopContent() {
               variant="inverse"
               className="shrink-0"
               disabled={!podeLiberarCashback}
-              title={
-                cashbackJaNaFicha
-                  ? "Cashback já somado ao valor a receber"
-                  : !mesReferenciaReceber
-                    ? "Aguardando mês de recebimento"
-                    : "Somar cashback ao valor a receber"
-              }
+              title="Somar cashback ao valor a receber"
               onClick={() => void handleCashbackParaReceber()}
             >
-              {cashbackJaNaFicha ? "Na ficha" : "Liberar na ficha"}
+              Liberar na ficha
             </Button>
           </div>
         )}

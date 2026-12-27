@@ -41,7 +41,6 @@ import { formatHbCreditUsoMotivo } from "@/lib/hb-credit/hbCreditUsoDescricao";
 import { calcLimiteFromPercentual, calcTetoGlobalCents, sumCreditosBaseCents } from "@/modules/hb-credit/engine/creditBaseFromFicha";
 import { hbCreditCreditoBaseReais } from "@/lib/hb-credit/hbCreditCreditoBaseCalculo";
 import { isHbCreditMercadoNfDispensada } from "@/lib/hb-credit/hbCreditMercadoNfPolicy";
-import { mergeManualValorBrutoIntoCreditosBaseCents } from "@/lib/hb-credit/hbCreditManualValorBruto";
 import {
   brutoV2FichaAtivoCents,
   creditoBaseCentsV2FromLimite,
@@ -257,15 +256,10 @@ export async function resolveCreditosBaseForLiberacaoColetiva(
   if (!auth.ok) {
     return { ok: false, code: auth.code, message: auth.message };
   }
-  const limites = await listLimitesCooperados(supabase, cnpj);
-  const authoritativeMerged = mergeManualValorBrutoIntoCreditosBaseCents(
-    auth.creditosBaseCents,
-    limites.filter((l) => cooperadoIds.includes(l.cooperadoId))
-  );
   return {
     ok: true,
     creditosBaseCents: pickCreditosBaseForLimitSync({
-      authoritative: authoritativeMerged,
+      authoritative: auth.creditosBaseCents,
       cooperadoIds,
       clientPreview: clientBases,
     }).creditosBaseCents,
@@ -435,7 +429,10 @@ export async function setTetoGlobalPercent(
   }
 
   const digits = normalizeCnpj(cnpj);
-  const distribuido = await sumLimitesDistribuidos(supabase, digits);
+  const distribuido = isV2HbOnlyServer()
+    ? await sumLimitesDistribuidos(supabase, digits)
+    : (await listLimitesDistribuidosEfetivos(supabase, digits, creditosBaseCents))
+        .reduce((total, conta) => total + conta.valorDisponivelCents, 0);
   const tetoCents = calcTetoGlobalCents(creditosBaseCents, tetoPercent);
 
   if (tetoCents < distribuido) {
@@ -543,6 +540,21 @@ async function sumLimitesForaSelecao(
   }, 0);
 }
 
+async function listLimitesDistribuidosEfetivos(
+  supabase: SupabaseClient,
+  cnpj: string,
+  bases: Record<string, number>
+): Promise<ContaCoopLimiteCooperado[]> {
+  const [contas, teto, liberacao] = await Promise.all([
+    listLimitesCooperados(supabase, cnpj),
+    getTetoPercentConfigured(supabase, cnpj),
+    getCooperativaLiberacaoPercentConfigured(supabase, cnpj),
+  ]);
+  return contas.map((conta) => capContaCoopLimiteToAuthoritativeBase(
+    conta, bases[conta.cooperadoId] ?? 0, teto ?? 0, liberacao
+  ));
+}
+
 export async function getDashboardResumo(
   supabase: SupabaseClient,
   cnpj: string,
@@ -575,10 +587,7 @@ export async function getDashboardResumo(
       valorDisponivelAgregado += capped.valorDisponivelCents;
     }
   } else {
-    const limitesEfetivos = await listLimitesCooperadosAlinhadosAEntregas(supabase, digits, {
-      resyncIfInflated: false,
-      actorUserId: "system:hb_dashboard",
-    });
+    const limitesEfetivos = await listLimitesDistribuidosEfetivos(supabase, digits, creditosBaseCents);
     for (const l of limitesEfetivos) {
       limiteDistribuido += l.limiteLiberadoCents;
       usadoTotal += l.valorUsadoCents;
@@ -836,10 +845,7 @@ export async function listLimitesCooperadosAlinhadosComBase(
     };
   }
 
-  const creditosBaseMerged = mergeManualValorBrutoIntoCreditosBaseCents(
-    authoritative.creditosBaseCents,
-    limitesPosSync
-  );
+  const creditosBaseMerged = authoritative.creditosBaseCents;
 
   if (persistFichaSync) {
     const actorSync = opts?.actorUserId ?? "system:hb_limites_ficha_sync";
@@ -2231,7 +2237,17 @@ export async function getLimiteCooperadoExibicaoParidadeLimites(
     fastPreview: true,
   });
   if (!limite) return null;
-  if (!isV2HbOnlyServer()) return limite;
+  if (!isV2HbOnlyServer()) {
+    const [authoritative, teto, liberacao] = await Promise.all([
+      resolveAuthoritativeCreditBase(supabase, cnpj, [cooperadoId]),
+      getTetoPercentConfigured(supabase, cnpj),
+      getCooperativaLiberacaoPercentConfigured(supabase, cnpj),
+    ]);
+    const base = authoritative.ok
+      ? Math.max(authoritative.creditosBaseCents[cooperadoId] ?? 0, authoritative.creditosBaseCents[limite.cooperadoId] ?? 0)
+      : 0;
+    return capContaCoopLimiteToAuthoritativeBase(limite, base, teto ?? 0, liberacao);
+  }
 
   const fichaMap = await buildFichaPlanoBrutoCentsMapForCooperados(supabase, cnpj, [cooperadoId]);
   const bruto = Math.max(0, Math.round(fichaMap[cooperadoId] ?? 0));
@@ -5949,7 +5965,7 @@ export async function convertCashbackToReceivable(
   actorUserId: string,
   valorAvulsoId: string
 ): Promise<{ ok: boolean; error?: string; amountCents?: number; idempotent?: boolean }> {
-  const { data, error } = await supabase.rpc("hb_credit_cashback_to_receivable", {
+  const { data, error } = await supabase.rpc("hb_credit_cashback_to_receivable_v2", {
     p_cooperative_cnpj: normalizeCnpj(cnpj),
     p_cooperado_id: cooperadoId,
     p_mes_referencia: mesReferencia,
@@ -5957,8 +5973,8 @@ export async function convertCashbackToReceivable(
     p_valor_avulso_id: valorAvulsoId,
   });
   if (error) {
-    if (/function.*does not exist/i.test(error.message)) {
-      return { ok: false, error: "Migration cashback → a receber não aplicada na nuvem." };
+    if (error.code === "PGRST202" || error.code === "42883") {
+      return { ok: false, error: "Liberação de cashback temporariamente indisponível." };
     }
     return { ok: false, error: error.message };
   }

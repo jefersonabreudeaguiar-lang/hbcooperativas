@@ -137,8 +137,11 @@ function miniData(overrides: Partial<AppData> = {}): AppData {
   const baseReais = hbCreditCreditoBaseReais(data, COOPERADO, COOP);
   assert.equal(baseReais, 0, "crédito-base HB = bruto da ficha em meses em aberto (mês quitado zera)");
   const eff = resolveLimiteHbCooperadoEfetivo(limiteRow(50_000, 0), 0, 100);
-  assert.equal(eff.limiteLiberadoCents, 50_000, "base 0 no snapshot não esconde o limite gravado");
-  assert.equal(eff.valorDisponivelCents, 50_000);
+  assert.equal(eff.limiteLiberadoCents, 0, "ficha sem valor em aberto não sustenta limite antigo");
+  assert.equal(eff.valorDisponivelCents, 0);
+  const comHistorico = resolveLimiteHbCooperadoEfetivo(limiteRow(42_000, 10), 0, 70);
+  assert.equal(comHistorico.valorUsadoCents, 10);
+  assert.equal(comHistorico.valorDisponivelCents, 0);
 }
 
 // CENÁRIO 3 — compra
@@ -236,11 +239,8 @@ function miniData(overrides: Partial<AppData> = {}): AppData {
     accountGet.indexOf("export async function getLimiteCooperadoExibicaoParidadeLimites")
   );
   const body = fn.slice(0, fn.indexOf("export async function setFinancialPin"));
-  assert.equal(
-    /capContaCoopLimiteToAuthoritativeBase|healHbCreditNovoCicloQuandoBaseZero/.test(body),
-    false,
-    "GET conta cooperado não recorta/zera o liberado"
-  );
+  assert.match(body, /capContaCoopLimiteToAuthoritativeBase/);
+  assert.doesNotMatch(body, /healHbCreditNovoCicloQuandoBaseZero|syncLimitesCooperadosFromCreditoBase/);
   const persist = readFileSync(
     join(ROOT, "src/services/hbCreditAccountPersistenciaService.ts"),
     "utf8"

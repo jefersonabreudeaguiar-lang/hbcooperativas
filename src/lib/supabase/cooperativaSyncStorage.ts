@@ -52,6 +52,7 @@ export interface OperacionalSyncPayload {
   operationalResetVersion?: number;
   /** Sinaliza limpeza de lançamentos operacionais (não apaga entregas/fotos). */
   fullReset?: boolean;
+  cashbackProjetadoApos?: string;
   /** Só true no reset admin manual — apaga entregas na nuvem. */
   wipeNotas?: boolean;
   arquivosMensais: ArquivoMensalCooperado[];
@@ -243,6 +244,21 @@ export async function uploadOperacionalSync(
   if (existing && !options?.skipCotaProtection) {
     toUpload = { ...toUpload, arquivosMensais: preservarCotasIngresso(existing.arquivosMensais ?? [], toUpload.arquivosMensais ?? []) };
   }
+  if (toUpload.fullReset) {
+    toUpload = { ...toUpload, cashbackProjetadoApos: toUpload.updatedAt };
+  } else if (existing) {
+    const avulsos = new Map((toUpload.valoresAvulsosReceber ?? []).map((valor) => [valor.id, valor]));
+    for (const anterior of existing.valoresAvulsosReceber ?? []) {
+      if (!anterior.id.startsWith("var_cb_")) continue;
+      const atual = avulsos.get(anterior.id);
+      if (!atual || anterior.status === "pago") avulsos.set(anterior.id, anterior);
+    }
+    toUpload = {
+      ...toUpload,
+      cashbackProjetadoApos: existing.cashbackProjetadoApos,
+      valoresAvulsosReceber: [...avulsos.values()],
+    };
+  }
   const uploaded = await uploadJson(supabase, cnpj, "operacional.json", toUpload);
   if (!uploaded.ok) return uploaded;
   return { ok: true, blockedDowngrades };
@@ -252,7 +268,52 @@ export async function fetchOperacionalSync(
   supabase: SupabaseClient,
   cnpj: string
 ): Promise<OperacionalSyncPayload | null> {
-  return fetchJson<OperacionalSyncPayload>(supabase, cnpj, "operacional.json");
+  const payload = await fetchJson<OperacionalSyncPayload>(supabase, cnpj, "operacional.json");
+  if (!payload) return null;
+
+  // O lançamento nasce no mesmo débito de cashback. A ficha guarda a quitação
+  // com o mesmo ID, que prevalece sobre a projeção pendente do extrato.
+  const valores = new Map((payload.valoresAvulsosReceber ?? []).map((valor) => [valor.id, valor]));
+  let cooperativaId: string | undefined;
+  let updatedAt = payload.updatedAt;
+  const cutoff = payload.cashbackProjetadoApos ?? (payload.fullReset ? payload.updatedAt : "");
+  const pageSize = 500;
+  for (let from = 0; ; from += pageSize) {
+    const { data: entries, error } = await supabase.from("hb_credit_ledger_entries")
+      .select("id,amount_cents,created_at,metadata,hb_credit_accounts!inner(cooperado_id)")
+      .eq("cooperative_cnpj", cnpj)
+      .eq("entry_type", "CASHBACK_TO_RECEIVABLE")
+      .contains("metadata", { projetar_na_ficha: true })
+      .order("created_at").order("id")
+      .range(from, from + pageSize - 1);
+    if (error || !entries?.length) break;
+    if (!cooperativaId) {
+      const { data: cooperativa } = await supabase.from("cooperativas").select("id").eq("cnpj", cnpj).maybeSingle();
+      if (!cooperativa?.id) break;
+      cooperativaId = String(cooperativa.id);
+    }
+    for (const entry of entries) {
+      const id = entry.metadata?.valor_avulso_id;
+      const mes = entry.metadata?.mes_referencia;
+      const conta = Array.isArray(entry.hb_credit_accounts) ? entry.hb_credit_accounts[0] : entry.hb_credit_accounts;
+      const valor = Number(entry.amount_cents) / 100;
+      if (typeof id !== "string" || valores.has(id) || typeof mes !== "string" ||
+          !/^\d{4}-(0[1-9]|1[0-2])$/.test(mes) || !conta?.cooperado_id || !Number.isFinite(valor) || valor <= 0) continue;
+      const timestamp = String(entry.created_at);
+      if (cutoff && Date.parse(timestamp) <= Date.parse(cutoff)) continue;
+      if (Date.parse(timestamp) > Date.parse(updatedAt)) updatedAt = timestamp;
+      valores.set(id, {
+        id, cooperativaId, cooperadoId: String(conta.cooperado_id), mesReferencia: mes,
+        motivo: "Cashback HB Crédito", valor, natureza: "credito", status: "pendente",
+        responsavel: "HB Créditos", dataLancamento: timestamp.slice(0, 10),
+        createdAt: timestamp, updatedAt: timestamp,
+      });
+    }
+    if (entries.length < pageSize) break;
+  }
+  return valores.size > (payload.valoresAvulsosReceber?.length ?? 0)
+    ? { ...payload, updatedAt, valoresAvulsosReceber: [...valores.values()] }
+    : payload;
 }
 
 /** Tombstone + ficha na nuvem quando a entrega foi apagada via API (não depende só do push do staff). */
