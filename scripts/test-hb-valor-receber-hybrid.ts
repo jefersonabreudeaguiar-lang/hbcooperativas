@@ -19,6 +19,8 @@ import {
   persistDescontosContaCoopNoArquivo,
 } from "../src/services/notaPedidoService.ts";
 import { getValorQuantoVouReceber } from "../src/services/cooperadoEntregasService.ts";
+import { cooperadoLeituraFinanceiraExibicao } from "../src/lib/cooperado/cooperadoLeituraFinanceiraExibicao.ts";
+import { resolveBrutoFichaHbV2Cents } from "../src/lib/hb-credit/hbCreditV2LimiteBase.ts";
 import { fetchCooperadosFromStorage } from "../src/lib/supabase/cooperadosStorage.ts";
 import { fetchNotasFromStorage, fetchNotasFromTable, mergeNotasSources } from "../src/lib/supabase/notasStorage.ts";
 import { fetchOperacionalSync } from "../src/lib/supabase/cooperativaSyncStorage.ts";
@@ -121,6 +123,27 @@ function baseData(partial: Partial<AppData>): AppData {
     config: { descontoPadraoCooperativa: 5 },
     ...partial,
   };
+}
+
+{
+  const data = baseData({
+    fichaCorrida: [ficha("entrega-homolog", "nota-homolog", 540)],
+    notasPedido: [{
+      ...nota("nota-homolog"),
+      valorBruto: 540,
+      valorLiquido: 540,
+      itens: [{ produtoId: "p1", quantidade: 1, precoUnitario: 540 }],
+    }],
+  });
+  data.cooperados[0].nomeCompleto = "Jeferson Fictício";
+  const fichaExibida = getResumoPagamentoExibicao(data, COOPERADO, MES, COOP);
+  const colunaAReceber = cooperadoLeituraFinanceiraExibicao(data, COOPERADO, COOP);
+  assert.equal(fichaExibida.valorLiquido, 540);
+  assert.equal(colunaAReceber.valorLiquido, fichaExibida.valorLiquido);
+
+  const baseManualAntiga = { manualValorBrutoCents: 9_500 };
+  assert.equal(resolveBrutoFichaHbV2Cents(baseManualAntiga, 54_000), 54_000);
+  assert.equal(resolveBrutoFichaHbV2Cents({ manualValorBrutoCents: null }), 0);
 }
 
 // --- unit: memória vazia não apaga arquivo ---

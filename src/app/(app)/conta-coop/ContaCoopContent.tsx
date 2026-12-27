@@ -14,7 +14,8 @@ import { Card, StatCard } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
 import { Input, Label } from "@/components/ui/Form";
 import { AlertBanner } from "@/components/ui/AlertBanner";
-import { useAppDataSelectorWhenActive } from "@/hooks/useAppData";
+import { useAppDataSelectorForDomainsWhenActive, useAppDataSelectorWhenActive } from "@/hooks/useAppData";
+import { responsavelFichaAppDataDomains } from "@/lib/responsavel/responsavelGestaoLeitura";
 import { useContaCoopDescontosRevisionWhenLive } from "@/hooks/useContaCoopDescontosRevision";
 import { cooperadoLeituraFinanceiraExibicao } from "@/lib/cooperado/cooperadoLeituraFinanceiraExibicao";
 import { useCooperadoTabPanelActive } from "@/hooks/useCooperadoTabPanelActive";
@@ -577,8 +578,9 @@ function ContaCoopContent() {
   const limitesLinhasRender = useDeferredValue(limitesLinhasCooperados);
   const mostrarReceberFicha = tabActive && tab === "limites" && !isV2HbOnlyClient();
   const descontosRevision = useContaCoopDescontosRevisionWhenLive(mostrarReceberFicha);
-  const receberFichaData = useAppDataSelectorWhenActive(
+  const receberFichaData = useAppDataSelectorForDomainsWhenActive(
     mostrarReceberFicha,
+    responsavelFichaAppDataDomains(false),
     (data) => ({ data }),
     [descontosRevision]
   );
@@ -1805,7 +1807,7 @@ function ContaCoopContent() {
                         ) : (
                           formatCentsBRL(baseCents)
                         )}
-                        {(l.manualValorBrutoCents ?? 0) > 0 && (
+                        {isV2HbOnlyClient() && (l.manualValorBrutoCents ?? 0) > 0 && (
                           <span className="mt-0.5 block text-xs text-gray-500">
                             Base manual cadastrada: {formatCentsBRL(l.manualValorBrutoCents ?? 0)}
                           </span>

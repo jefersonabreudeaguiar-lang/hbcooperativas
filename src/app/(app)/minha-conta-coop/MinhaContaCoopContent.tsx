@@ -78,6 +78,8 @@ import { isV2HbOnlyClient } from "@/lib/product/v2HbOnly";
 import { hbCreditCooperadoInicioV2Totais } from "@/lib/hb-credit/hbCreditCooperadoInicioV2";
 import { HB_FICHA_PLANO_UPDATED_EVENT } from "@/lib/hb-credit/hbCreditFichaPlanoEvents";
 import { formatMesReferencia, getCurrentMesReferencia } from "@/utils/format";
+import { useCooperadoFinanceiroRemoto } from "@/hooks/useCooperadoFinanceiroRemoto";
+import { useCooperadoTabPanelActive } from "@/hooks/useCooperadoTabPanelActive";
 
 type Tab = "inicio" | "pagar" | "receber" | "extrato";
 
@@ -99,7 +101,8 @@ export default function MinhaContaCoopPage() {
 
 function MinhaContaCoopContent() {
   const router = useRouter();
-  const { user, cooperadoId } = usePermissions();
+  const { user, cooperadoId, coopId } = usePermissions();
+  const tabActive = useCooperadoTabPanelActive("/minha-conta-coop");
   const data = useAppData();
   const [tab, setTab] = useState<Tab>("inicio");
   const [tabEverOpened, setTabEverOpened] = useState<Partial<Record<Tab, boolean>>>({ inicio: true });
@@ -137,6 +140,12 @@ function MinhaContaCoopContent() {
 
   const transferenciaCooperadoAtiva = isCooperadoTransferenciaCreditoEnabled();
   const v2HbOnly = isV2HbOnlyClient();
+  const financeiroRemoto = useCooperadoFinanceiroRemoto({
+    active: tabActive && !v2HbOnly && user?.role === "cooperado",
+    userId: user?.id,
+    cooperadoId,
+    cooperativaId: coopId ?? user?.cooperativaId,
+  });
   const pilotHbUi = isCooperadoMobilePilotHbCreditUi(user);
   const hbIntroPendente = pilotHbUi && user?.id ? !cooperadoPilotHbCreditHubIntroDone(user.id) : false;
 
@@ -154,15 +163,17 @@ function MinhaContaCoopContent() {
   }, [data, cooperadoId, user?.name]);
 
   const valorAReceberFicha = useMemo(() => {
-    if (!data || !cooperadoId || !user) return { valor: 0, mesLabel: "" };
-    const coopId = getUserCooperativaId(user, data);
-    if (!coopId) return { valor: 0, mesLabel: "" };
-    const paridade = cooperadoLeituraFinanceiraExibicao(data, cooperadoId, coopId);
+    const cooperativaId = data && user ? getUserCooperativaId(user, data) : undefined;
+    const paridade = financeiroRemoto?.paridade ??
+      (data && cooperadoId && cooperativaId
+        ? cooperadoLeituraFinanceiraExibicao(data, cooperadoId, cooperativaId)
+        : null);
+    if (!paridade) return { valor: 0, mesLabel: "" };
     return {
       valor: paridade.valorLiquido > 0.005 ? paridade.valorLiquido : 0,
       mesLabel: paridade.mesLabel?.trim() ?? "",
     };
-  }, [data, cooperadoId, user]);
+  }, [data, cooperadoId, user, financeiroRemoto]);
 
   const contaCoopValorSync = useMemo(() => {
     if (!data || !cooperadoId || !user || !cnpj) return undefined;
@@ -601,7 +612,7 @@ function MinhaContaCoopContent() {
   const mostrarBlocoFichaHb = v2HbOnly
     ? exibicaoFichaHb.brutoCents > 0 || exibicaoFichaHb.aReceberCents > 0
     : exibicaoFichaHb.aReceberCents > 0;
-  const baseManualCents = account?.manualValorBrutoCents ?? 0;
+  const baseManualCents = v2HbOnly ? account?.manualValorBrutoCents ?? 0 : 0;
   const mostrarBrutoFichaHb =
     v2HbOnly && exibicaoFichaHb.brutoCents > 0 && exibicaoFichaHb.brutoCents !== baseManualCents;
   const cashback = account?.cashbackDisponivelCents ?? 0;
