@@ -941,8 +941,6 @@ export function mergeContratosIntoData(data: AppData, cloud: ContratosSyncPayloa
         )
       : alinhado.instituicoes;
 
-  const cloudPrestPorId = new Map(cloudPrest.map((p) => [p.id, p]));
-
 
   const filterCoop = <T extends { cooperativaId?: string }>(items: T[]) =>
     items.filter((i) => i.cooperativaId !== coopId);
@@ -1492,6 +1490,7 @@ export function mergeOperacionalIntoData(
     : [];
   const localPrestCoop = (data.prestacoesContas ?? [])
     .filter((p) => p.cooperativaId === coopId && !prestacoesExcluidasIds.has(p.id));
+  const cloudPrestPorId = new Map(cloudPrest.map((p) => [p.id, p]));
 
   const filterCoop = <T extends { cooperativaId?: string; cooperadoId?: string }>(
     items: T[],
