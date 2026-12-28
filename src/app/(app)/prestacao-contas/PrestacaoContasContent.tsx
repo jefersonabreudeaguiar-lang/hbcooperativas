@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   Camera,
+  Images,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -444,7 +445,8 @@ function CooperadoView({
   data: AppData;
 }) {
   const { user } = usePermissions();
-  const fileRef = useRef<HTMLInputElement>(null);
+  const cameraRef = useRef<HTMLInputElement>(null);
+  const galeriaRef = useRef<HTMLInputElement>(null);
   const [prestacaoId, setPrestacaoId] = useState<string | null>(null);
   const [enviando, setEnviando] = useState(false);
   const [preview, setPreview] = useState<string[]>([]);
@@ -497,7 +499,8 @@ function CooperadoView({
     } catch (error) {
       setErro(error instanceof Error ? error.message : "Não foi possível preparar as fotos.");
     } finally {
-      if (fileRef.current) fileRef.current.value = "";
+      if (cameraRef.current) cameraRef.current.value = "";
+      if (galeriaRef.current) galeriaRef.current.value = "";
     }
   };
 
@@ -529,7 +532,6 @@ function CooperadoView({
       idsNotas.current = [];
       setPreview([]);
       setPreviewValores([]);
-      if (fileRef.current) fileRef.current.value = "";
     } catch (error) {
       setErro(error instanceof Error ? error.message : "Não foi possível enviar as fotos.");
     } finally {
@@ -599,17 +601,29 @@ function CooperadoView({
               Tire fotos das notas e informe o valor de cada uma. O saldo a prestar diminui conforme você envia.
             </p>
             <input
-              ref={fileRef}
+              ref={cameraRef}
               type="file"
               accept="image/*"
               capture="environment"
+              className="hidden"
+              onChange={(e) => void onFotos(e.target.files)}
+            />
+            <input
+              ref={galeriaRef}
+              type="file"
+              accept="image/*"
               multiple
               className="hidden"
               onChange={(e) => void onFotos(e.target.files)}
             />
-            <Button variant="secondary" disabled={enviando} className="w-full mb-4" onClick={() => fileRef.current?.click()}>
-              <Camera size={18} /> Tirar / escolher fotos
-            </Button>
+            <div className="mb-4 grid gap-2 sm:grid-cols-2">
+              <Button type="button" variant="secondary" disabled={enviando} onClick={() => cameraRef.current?.click()}>
+                <Camera size={18} /> Tirar foto
+              </Button>
+              <Button type="button" variant="secondary" disabled={enviando} onClick={() => galeriaRef.current?.click()}>
+                <Images size={18} /> Escolher da galeria
+              </Button>
+            </div>
 
             {preview.length > 0 && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-4">
