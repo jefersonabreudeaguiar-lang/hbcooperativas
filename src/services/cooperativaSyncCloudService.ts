@@ -26,7 +26,7 @@ import { operacionalPushSeguro, precisaReparoFullSyncNotas, cooperadoFinanceiroD
 import { beginCloudSync, endCloudSync } from "@/services/cloudSyncProgress";
 import { clearNotasSyncMeta, forceNextFullNotasSync } from "@/services/syncMetaService";
 import { sincronizarMensalidadeCooperativa, mensalidadeVisivelNoDispositivo, normalizarMensalidadeCooperadoLocal, mesclarMensalidadesPayloadNuvem, prepararMensalidadesCloud, prepararMensalidadeCloud, reconciliarMensalidadesComCooperadosCloud, mensalidadeCloudEntraNoDispositivo, enriquecerMensalidadeCooperadoSnapshot } from "@/services/mensalidadeService";
-import { aplicarPrestacoesContasExcluidas } from "@/services/prestacaoContasService";
+import { aplicarPrestacoesContasExcluidas, preservarExclusoesDeNotas } from "@/services/prestacaoContasService";
 import { mergeLivroCaixaControleAnualFromCloud } from "@/services/livroCaixaService";
 import { mergeLivroCaixaOrigensCadastroFromCloud } from "@/lib/livro-caixa/livroCaixaOrigemPastas";
 import { preservarLivroCaixaDePagamentosConfirmados } from "@/services/livroCaixaPagamentoGuard";
@@ -941,6 +941,9 @@ export function mergeContratosIntoData(data: AppData, cloud: ContratosSyncPayloa
         )
       : alinhado.instituicoes;
 
+  const cloudPrestPorId = new Map(cloudPrest.map((p) => [p.id, p]));
+
+
   const filterCoop = <T extends { cooperativaId?: string }>(items: T[]) =>
     items.filter((i) => i.cooperativaId !== coopId);
 
@@ -1820,7 +1823,9 @@ export function mergeOperacionalIntoData(
         ? cloudPrest.filter((p) => !prestacoesExcluidasIds.has(p.id))
         : !dominioFornecido("prestacoesContas")
           ? localPrestCoop
-          : mergeOperacionalArrayFromCloud(localPrestCoop, cloudPrest, cloudSyncTime).filter(
+          : mergeOperacionalArrayFromCloud(localPrestCoop, cloudPrest, cloudSyncTime).map(
+              (p) => preservarExclusoesDeNotas(p, cloudPrestPorId.get(p.id))
+            ).filter(
               (p) => !prestacoesExcluidasIds.has(p.id)
             )),
     ],

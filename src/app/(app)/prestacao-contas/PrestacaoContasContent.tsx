@@ -142,8 +142,10 @@ function ResponsavelView({ coopId, data }: { coopId: string; data: AppData }) {
   };
 
   const [notaEmConferencia, setNotaEmConferencia] = useState<string | null>(null);
+  const [fotoParaExcluir, setFotoParaExcluir] = useState<{ prestacaoId: string; notaId: string } | null>(null);
+  const [excluindoFoto, setExcluindoFoto] = useState(false);
   const conferir = async (prestacaoId: string, notaId: string) => {
-    if (!user || notaEmConferencia) return;
+    if (!user || notaEmConferencia || excluindoFoto) return;
     const d = getData();
     const nota = prestacoesCooperativa(d, coopId).find((p) => p.id === prestacaoId)?.notas.find((n) => n.id === notaId);
     if (!nota || !(Number(nota.valorNota) > 0)) return;
@@ -171,6 +173,36 @@ function ResponsavelView({ coopId, data }: { coopId: string; data: AppData }) {
       setErroPublicacao(error instanceof Error ? error.message : "Falha ao lançar a conferência.");
     } finally {
       setNotaEmConferencia(null);
+    }
+  };
+
+  const excluirFoto = async () => {
+    if (!user || !podeExcluir || !fotoParaExcluir || excluindoFoto || notaEmConferencia) return;
+    setExcluindoFoto(true);
+    setErroPublicacao("");
+    try {
+      const cnpj = await resolveCooperativaCnpj(getData(), coopId, user);
+      if (!cnpj) throw new Error("Cooperativa indisponível.");
+      const response = await secureApiFetch("/api/cooperativa-sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ cnpj, section: "excluir-foto-prestacao", payload: fotoParaExcluir }),
+      });
+      const result = await response.json().catch(() => null);
+      if (!response.ok || result?.prestacao?.id !== fotoParaExcluir.prestacaoId) {
+        throw new Error(result?.error ?? "Não foi possível excluir a foto.");
+      }
+      const atualizada: PrestacaoContas = { ...result.prestacao, cooperativaId: coopId };
+      updateData((current) => ({
+        ...current,
+        prestacoesContas: (current.prestacoesContas ?? []).map((prestacao) =>
+          prestacao.id === atualizada.id ? atualizada : prestacao),
+      }));
+    } catch (error) {
+      setErroPublicacao(error instanceof Error ? error.message : "Não foi possível excluir a foto.");
+    } finally {
+      setExcluindoFoto(false);
+      setFotoParaExcluir(null);
     }
   };
 
@@ -397,12 +429,22 @@ function ResponsavelView({ coopId, data }: { coopId: string; data: AppData }) {
                                 ) : (
                                   <Button
                                     onClick={() => void conferir(p.id, nota.id)}
-                                    disabled={Boolean(notaEmConferencia) || !(Number(nota.valorNota) > 0)}
+                                    disabled={Boolean(notaEmConferencia) || excluindoFoto || !(Number(nota.valorNota) > 0)}
                                   >
                                     <CheckCircle2 size={16} /> Lançar conferência
                                   </Button>
                                 )}
                               </div>
+                              {img && podeExcluir && !nota.conferido && (
+                                <Button
+                                  type="button"
+                                  variant="secondary"
+                                  disabled={excluindoFoto || Boolean(notaEmConferencia)}
+                                  onClick={() => setFotoParaExcluir({ prestacaoId: p.id, notaId: nota.id })}
+                                >
+                                  <Trash2 size={16} /> Excluir foto
+                                </Button>
+                              )}
                             </div>
                           );
                         })
@@ -444,6 +486,16 @@ function ResponsavelView({ coopId, data }: { coopId: string; data: AppData }) {
           onIndexChange={() => {}}
         />
       )}
+      <ConfirmDialog
+        open={Boolean(fotoParaExcluir)}
+        onClose={() => !excluindoFoto && setFotoParaExcluir(null)}
+        onConfirm={excluirFoto}
+        title="Excluir esta foto?"
+        message="A foto será removida da prestação de contas. As demais fotos e o saldo serão mantidos."
+        confirmLabel="Excluir foto"
+        variant="danger"
+        loading={excluindoFoto}
+      />
       <ConfirmDialog
         open={Boolean(excluirPrestacaoTarget)}
         onClose={() => !excluindo && setExcluirPrestacaoTarget(null)}

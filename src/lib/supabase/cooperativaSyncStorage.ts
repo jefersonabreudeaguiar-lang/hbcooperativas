@@ -1,4 +1,5 @@
 import { preservarCotasIngresso } from "@/services/cotaIngressoMerge";
+import { preservarExclusoesDeNotas } from "@/services/prestacaoContasService";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { PagamentoDowngradeBloqueado } from "@/services/pagamentoRegistroMerge";
 import { aplicarPreservacaoPagamentosConfirmadosNoOperacionalComAudit } from "@/services/pagamentoIntegridadeService";
@@ -247,6 +248,7 @@ export async function uploadOperacionalSync(
   if (toUpload.fullReset) {
     toUpload = { ...toUpload, cashbackProjetadoApos: toUpload.updatedAt };
   } else if (existing) {
+    const prestacoesAnteriores = new Map((existing.prestacoesContas ?? []).map((prestacao) => [prestacao.id, prestacao]));
     const avulsos = new Map((toUpload.valoresAvulsosReceber ?? []).map((valor) => [valor.id, valor]));
     for (const anterior of existing.valoresAvulsosReceber ?? []) {
       if (!anterior.id.startsWith("var_cb_")) continue;
@@ -255,6 +257,8 @@ export async function uploadOperacionalSync(
     }
     toUpload = {
       ...toUpload,
+      prestacoesContas: toUpload.prestacoesContas?.map((prestacao) =>
+        preservarExclusoesDeNotas(prestacao, prestacoesAnteriores.get(prestacao.id))),
       cashbackProjetadoApos: existing.cashbackProjetadoApos,
       valoresAvulsosReceber: [...avulsos.values()],
     };

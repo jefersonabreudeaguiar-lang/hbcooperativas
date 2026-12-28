@@ -252,6 +252,27 @@ export function adicionarNotasPrestacao(
   };
 }
 
+/** Preserva exclusões quando a sincronização recebe uma cópia anterior da prestação. */
+export function preservarExclusoesDeNotas(
+  prestacao: PrestacaoContas,
+  anterior?: PrestacaoContas,
+): PrestacaoContas {
+  const ids = new Set([...(anterior?.notasExcluidasIds ?? []), ...(prestacao.notasExcluidasIds ?? [])]);
+  if (!ids.size) return prestacao;
+  const notas = (prestacao.notas ?? []).filter((nota) => !ids.has(nota.id) || nota.conferido);
+  const next = { ...prestacao, notas, notasExcluidasIds: [...ids], valorConferido: recalcValorConferidoNotas(notas) };
+  return { ...next, status: calcularStatusPrestacao(next) };
+}
+
+export function excluirFotoPendentePrestacao(prestacao: PrestacaoContas, notaId: string): PrestacaoContas {
+  if (!prestacao.notas.some((nota) => nota.id === notaId && !nota.conferido)) return prestacao;
+  return preservarExclusoesDeNotas({
+    ...prestacao,
+    notasExcluidasIds: [...(prestacao.notasExcluidasIds ?? []), notaId],
+    updatedAt: new Date().toISOString(),
+  });
+}
+
 export function atualizarNotaPrestacao(
   data: AppData,
   prestacaoId: string,

@@ -45,6 +45,9 @@ async function handle(request: Request) {
           !/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/]+=*$/.test(fotoDataUrl)) {
         return NextResponse.json({ error: "Confira a foto da nota." }, { status: 400 });
       }
+      if (prestacao.notasExcluidasIds?.includes(id)) {
+        return NextResponse.json({ error: "Esta foto foi excluída. Selecione a foto novamente para reenviar." }, { status: 409 });
+      }
       if (!prestacao.notas.some((nota) => nota.id === id)) {
         if (prestacao.status === "conferida" || op.fullReset) {
           return NextResponse.json({ error: "Esta prestação está fechada para novos envios." }, { status: 409 });

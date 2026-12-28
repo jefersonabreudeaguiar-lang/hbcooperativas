@@ -3,6 +3,7 @@ import { publicacaoContratosApagariaItens } from "@/services/contratosPublicacao
 import { getSupabaseAdmin, isSupabaseConfigured } from "@/lib/supabase/admin";
 import { normalizeCnpj } from "@/utils/cooperativa";
 import { guardCooperativaApi } from "@/lib/security/apiGuard";
+import { canSessionPerform } from "@/lib/security/serverPermissions";
 import { logServerMutationAudit } from "@/lib/security/serverAudit";
 import {
   fetchContratosSync,
@@ -32,7 +33,7 @@ import { reconciliarFichaFromNotasConferidas } from "@/services/notaPedidoServic
 import { idsDuplicadosInconsistentesFichaCorrida } from "@/services/fichaCorridaPagamentoGuard";
 import { markHbStaleBeforeOperacionalUpload } from "@/modules/hb-credit/engine/operationalAuthoritativeCreditBaseChange";
 import { fetchCooperadosFromStorage } from "@/lib/supabase/cooperadosStorage";
-import { atualizarNotaPrestacao, conferirNotaPrestacao, criarPrestacaoContas, TIPO_REPASSE_LABELS } from "@/services/prestacaoContasService";
+import { atualizarNotaPrestacao, conferirNotaPrestacao, criarPrestacaoContas, excluirFotoPendentePrestacao, TIPO_REPASSE_LABELS } from "@/services/prestacaoContasService";
 import type { AppData, PrestacaoContas } from "@/types";
 
 export const dynamic = "force-dynamic";
@@ -122,6 +123,39 @@ async function writeSync(request: Request) {
   }
 
   const section = String(body.section);
+  if (section === "excluir-foto-prestacao") {
+    const session = guard.session;
+    if (!session || !canSessionPerform(session, "prestacao_contas", "delete")) {
+      return NextResponse.json({ error: "Sem permissão para excluir esta foto." }, { status: 403 });
+    }
+    const { prestacaoId, notaId } = body.payload;
+    if (typeof prestacaoId !== "string" || typeof notaId !== "string") {
+      return NextResponse.json({ error: "Informe a prestação e a foto." }, { status: 400 });
+    }
+    const op = await fetchOperacionalSync(supabase, cnpj);
+    if (!op || op.fullReset) return NextResponse.json({ error: "Prestação indisponível no momento." }, { status: 409 });
+    const prestacao = op.prestacoesContas?.find((item) => item.id === prestacaoId);
+    if (!prestacao || op.prestacoesContasExcluidas?.some((item) => item.id === prestacaoId)) {
+      return NextResponse.json({ error: "Prestação não encontrada." }, { status: 404 });
+    }
+    const nota = prestacao.notas?.find((item) => item.id === notaId);
+    if (nota?.conferido) return NextResponse.json({ error: "Esta foto já foi conferida." }, { status: 409 });
+    if (prestacao.notasExcluidasIds?.includes(notaId)) return NextResponse.json({ success: true, prestacao });
+    if (!nota) return NextResponse.json({ error: "Foto não encontrada." }, { status: 404 });
+
+    const atualizada = excluirFotoPendentePrestacao(prestacao, notaId);
+    const saved = await uploadOperacionalSync(supabase, cnpj, {
+      ...op,
+      prestacoesContas: op.prestacoesContas?.map((item) => item.id === prestacaoId ? atualizada : item),
+      updatedAt: atualizada.updatedAt,
+    }, { existingOperacional: op });
+    if (!saved.ok) return NextResponse.json({ error: "Não foi possível excluir a foto." }, { status: 503 });
+    await logServerMutationAudit(supabase, session, cnpj, {
+      action: "excluir", entityType: "prestacao_contas", entityId: prestacaoId,
+      summary: `Foto pendente excluída: ${notaId}.`,
+    });
+    return NextResponse.json({ success: true, prestacao: atualizada });
+  }
   if (section === "conferir-prestacao") {
     const { prestacaoId, notaId, valorNota, dataNota, localDespesa } = body.payload;
     if (typeof prestacaoId !== "string" || typeof notaId !== "string" ||

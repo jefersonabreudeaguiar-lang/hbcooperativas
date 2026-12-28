@@ -888,6 +888,7 @@ export interface PrestacaoContas {
   valorConferido: number;
   status: PrestacaoContasStatus;
   notas: PrestacaoContasNota[];
+  notasExcluidasIds?: string[];
   enviadoEm?: string;
   responsavelId?: string;
   responsavelNome?: string;
