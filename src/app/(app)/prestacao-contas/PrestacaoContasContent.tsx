@@ -23,6 +23,7 @@ import { Input, Select, Textarea, FormField } from "@/components/ui/Form";
 import { Card } from "@/components/ui/Card";
 import { AlertBanner } from "@/components/ui/AlertBanner";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
+import { FotoLightbox, FotoLightboxTrigger, type FotoLightboxItem } from "@/components/ui/FotoLightbox";
 import { updateData, addAuditEntry, generateId, getData } from "@/services/dataStore";
 import { resolveCooperativaCnpj } from "@/services/notaPedidoCloudService";
 import { secureApiFetch } from "@/lib/security/clientSession";
@@ -79,6 +80,7 @@ function ResponsavelView({ coopId, data }: { coopId: string; data: AppData }) {
   const [historico, setHistorico] = useState("");
   const [valorRepasse, setValorRepasse] = useState("");
   const [expandido, setExpandido] = useState<string | null>(null);
+  const [fotoAberta, setFotoAberta] = useState<FotoLightboxItem | null>(null);
   const [publicando, setPublicando] = useState(false);
   const [erroPublicacao, setErroPublicacao] = useState("");
   const [excluirPrestacaoTarget, setExcluirPrestacaoTarget] = useState<PrestacaoContas | null>(null);
@@ -337,8 +339,12 @@ function ResponsavelView({ coopId, data }: { coopId: string; data: AppData }) {
                             >
                               <div>
                                 {img ? (
-                                  // eslint-disable-next-line @next/next/no-img-element
-                                  <img src={img} alt="Nota fiscal" className="w-full max-h-72 object-contain rounded-lg border bg-gray-100" />
+                                  <FotoLightboxTrigger
+                                    src={img}
+                                    alt="Nota fiscal"
+                                    imgClassName="w-full max-h-72 object-contain rounded-lg border bg-gray-100"
+                                    onOpen={() => setFotoAberta({ src: img, alt: "Foto da nota fiscal" })}
+                                  />
                                 ) : (
                                   <div className="h-40 bg-gray-100 rounded-lg flex items-center justify-center text-gray-400">Sem imagem</div>
                                 )}
@@ -428,6 +434,16 @@ function ResponsavelView({ coopId, data }: { coopId: string; data: AppData }) {
         )}
       </Card>
 
+      {fotoAberta && (
+        <FotoLightbox
+          open
+          zoomEnabled
+          items={[fotoAberta]}
+          index={0}
+          onClose={() => setFotoAberta(null)}
+          onIndexChange={() => {}}
+        />
+      )}
       <ConfirmDialog
         open={Boolean(excluirPrestacaoTarget)}
         onClose={() => !excluindo && setExcluirPrestacaoTarget(null)}

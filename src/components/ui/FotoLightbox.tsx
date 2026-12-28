@@ -1,8 +1,8 @@
 "use client";
 
-import { useCallback, useEffect } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { ChevronLeft, ChevronRight, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, Minus, Plus, X } from "lucide-react";
 import { NotaFotoImg } from "@/components/ui/NotaFotoImg";
 import { FOTO_ENTREGA_LIGHTBOX_IMG } from "@/components/notas/fotoEntregaDisplay";
 import { cn } from "@/utils/format";
@@ -18,12 +18,15 @@ interface FotoLightboxProps {
   index: number;
   onClose: () => void;
   onIndexChange: (index: number) => void;
+  zoomEnabled?: boolean;
 }
 
 /** Visualização em tela cheia para fotos de entrega (mobile-first). */
-export function FotoLightbox({ open, items, index, onClose, onIndexChange }: FotoLightboxProps) {
+export function FotoLightbox({ open, items, index, onClose, onIndexChange, zoomEnabled = false }: FotoLightboxProps) {
   const item = items[index];
   const hasMultiple = items.length > 1;
+  const [zoom, setZoom] = useState(100);
+  const scale = zoomEnabled ? zoom : 100;
 
   useEffect(() => {
     if (!open) return;
@@ -68,6 +71,7 @@ export function FotoLightbox({ open, items, index, onClose, onIndexChange }: Fot
         <button
           type="button"
           onClick={onClose}
+          autoFocus={zoomEnabled}
           className="inline-flex items-center justify-center w-11 h-11 rounded-full text-white/90 hover:bg-white/10 active:bg-white/20 transition-colors"
           aria-label="Fechar"
         >
@@ -80,7 +84,19 @@ export function FotoLightbox({ open, items, index, onClose, onIndexChange }: Fot
         ) : (
           <span className="w-11" aria-hidden />
         )}
-        <span className="w-11" aria-hidden />
+        {zoomEnabled ? (
+          <div className="flex items-center gap-1 text-white">
+            <button type="button" className="grid size-11 place-items-center rounded-full hover:bg-white/15 disabled:opacity-40" aria-label="Diminuir zoom" disabled={zoom === 100} onClick={() => setZoom((value) => Math.max(100, value - 50))}>
+              <Minus size={20} aria-hidden />
+            </button>
+            <button type="button" className="min-h-11 px-2 tabular-nums" aria-label={`Zoom ${zoom}%. Voltar ao tamanho inicial`} onClick={() => setZoom(100)}>
+              {zoom}%
+            </button>
+            <button type="button" className="grid size-11 place-items-center rounded-full hover:bg-white/15 disabled:opacity-40" aria-label="Aumentar zoom" disabled={zoom === 300} onClick={() => setZoom((value) => Math.min(300, value + 50))}>
+              <Plus size={20} aria-hidden />
+            </button>
+          </div>
+        ) : <span className="w-11" aria-hidden />}
       </header>
 
       <div
@@ -102,10 +118,19 @@ export function FotoLightbox({ open, items, index, onClose, onIndexChange }: Fot
         )}
 
         <div
-          className="w-full h-full max-h-[calc(100dvh-7rem)] flex items-center justify-center"
+          className={cn(
+            "w-full h-full max-h-[calc(100dvh-7rem)]",
+            zoomEnabled ? "overflow-auto" : "flex items-center justify-center",
+          )}
           onClick={(e) => e.stopPropagation()}
         >
-          <NotaFotoImg src={item.src} alt={item.alt} className={FOTO_ENTREGA_LIGHTBOX_IMG} />
+          {zoomEnabled ? (
+            <div style={{ width: `${scale}%`, height: `${scale}%` }}>
+              <NotaFotoImg src={item.src} alt={item.alt} className="w-full h-full object-contain select-none" />
+            </div>
+          ) : (
+            <NotaFotoImg src={item.src} alt={item.alt} className={FOTO_ENTREGA_LIGHTBOX_IMG} />
+          )}
         </div>
 
         {hasMultiple && (
@@ -147,7 +172,7 @@ export function FotoLightbox({ open, items, index, onClose, onIndexChange }: Fot
 
       {!hasMultiple && (
         <p className="shrink-0 text-center text-white/50 text-xs pb-[max(0.75rem,env(safe-area-inset-bottom))] px-4">
-          Toque fora da imagem para fechar
+          {zoomEnabled && zoom > 100 ? "Deslize para ver outras partes da foto" : "Toque fora da imagem para fechar"}
         </p>
       )}
     </div>,
