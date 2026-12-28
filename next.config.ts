@@ -17,7 +17,7 @@ const CSP_DIRECTIVES = [
   "img-src 'self' data: blob: https:",
   "font-src 'self' data:",
   "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://vitals.vercel-insights.com https://*.vercel-scripts.com",
-  "worker-src 'self'",
+  "worker-src 'self' blob:",
   "frame-src 'self' https://*.supabase.co blob:",
   "media-src 'self' blob: data: https:",
   "frame-ancestors 'none'",
