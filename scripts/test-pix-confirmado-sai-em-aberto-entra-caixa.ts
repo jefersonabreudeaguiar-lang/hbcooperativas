@@ -129,6 +129,8 @@ function pix(partial: Partial<PagamentoCooperadoRegistro> = {}): PagamentoCooper
   const next = posProcessarIntegridadePagamentosCooperativa(data);
   const fichaPaga = next.fichaCorrida.find((f) => f.id === "f1");
   assert.equal(fichaPaga?.status, "pago", "ficha coberta pelo PIX vira paga");
+  assert.ok(next.pagamentosCooperado[0]?.fichaIds.includes("f1"));
+  assert.ok(next.pagamentosCooperado[0]?.notaPedidoIds.includes("n1"));
 
   const livro = next.livroCaixa ?? [];
   assert.ok(livro.some((l) => l.origemId === "pg_caixa_pg-1" && l.tipo === "debito" && l.valor === 100));
@@ -202,8 +204,15 @@ function pix(partial: Partial<PagamentoCooperadoRegistro> = {}): PagamentoCooper
 
   assert.equal(
     listarFichasEmAbertoPagamento(data, CID, "2026-10", COOP).length,
+    1,
+    "sem data original e sem referência recuperável, o PIX não quita por aproximação"
+  );
+  data.pagamentosCooperado = [pix({ fichaIds: [`fc_np_n-sem-entrega_co_${CID}`] })];
+
+  assert.equal(
+    listarFichasEmAbertoPagamento(data, CID, "2026-10", COOP).length,
     0,
-    "sem dataEntrega, createdAt refeito não devolve o mês pago ao Em aberto"
+    "o identificador original recupera a nota mesmo sem data de entrega"
   );
   resetResponsavelPainelIndexCache();
   assert.equal(getRelatorioLancamentosEmAbertoResponsavel(data, COOP).length, 0);

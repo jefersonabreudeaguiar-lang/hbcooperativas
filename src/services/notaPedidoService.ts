@@ -23,7 +23,7 @@ import { descontosDoCooperadoNoMes, descontoManualDuplicaContaCoop } from "@/ser
 import {
   valoresAvulsosPendentesMes,
   valoresAvulsosPendentesParaMesPagamento,
-  marcarValoresAvulsosPagosMes,
+  marcarValoresAvulsosDoPagamento,
   mesesComValoresAvulsos,
 } from "@/services/valoresAvulsosReceberService";
 import { round2 } from "@/utils/calculations";
@@ -1882,6 +1882,65 @@ function notaReferenciaTemporalEscopoPagamento(nota: NotaPedido): number {
   return Number.NaN;
 }
 
+/** Religa referências antigas quando o identificador codifica a nota ou há uma única ficha compatível. */
+function pagamentoCobreFichaRestaurada(
+  data: AppData,
+  pagamento: PagamentoCooperadoRegistro,
+  nota: NotaPedido,
+  cooperadoId: string,
+  coopId?: string,
+): boolean {
+  const ids = pagamento.fichaIds ?? [];
+  if (pagamento.status !== "confirmado" || !ids.length || !coopId) return false;
+  if (pagamento.cooperativaId !== coopId) return false;
+  const canonico = resolverCooperadoIdCanonico(data, cooperadoId, coopId);
+  if (!getMesesReferenciaPagamento(pagamento).includes(nota.mesReferencia)) return false;
+  const idsEstaveis = [cooperadoId, canonico, pagamento.cooperadoId].map((id) => `fc_np_${nota.id}_co_${id}`);
+  if (ids.some((id) => idsEstaveis.includes(id))) return true;
+
+  if (ids.length !== 1 || (pagamento.notaPedidoIds?.length ?? 0) > 0) return false;
+  if (pagamentoEscopoIdsResolvemNoAppData(data, pagamento)) return false;
+  const dataPagamento = Date.parse(pagamento.pagoEm ?? pagamento.createdAt ?? "");
+  if (!Number.isFinite(dataPagamento) || !Number.isFinite(pagamento.valorLiquido) || pagamento.valorLiquido <= 0) return false;
+  const notas = new Map((data.notasPedido ?? []).map((item) => [item.id, item]));
+  const candidatos = new Set<string>();
+  for (const ficha of data.fichaCorrida ?? []) {
+    if (ficha.cooperativaId !== coopId || ficha.mesReferencia !== nota.mesReferencia) continue;
+    if (resolverCooperadoIdCanonico(data, ficha.cooperadoId, coopId) !== canonico) continue;
+    if (round2(ficha.valorLiquido) !== round2(pagamento.valorLiquido)) continue;
+    const entrega = notas.get(ficha.notaPedidoId);
+    if (!entrega || entrega.cooperativaId !== coopId) continue;
+    const entregueEm = notaReferenciaTemporalEscopoPagamento(entrega);
+    if (Number.isFinite(entregueEm) && entregueEm <= dataPagamento) candidatos.add(entrega.id);
+  }
+  return candidatos.size === 1 && candidatos.has(nota.id);
+}
+
+export function reconciliarVinculosPixRestaurados(data: AppData): AppData {
+  const notas = new Map((data.notasPedido ?? []).map((nota) => [nota.id, nota]));
+  const fichasPorId = new Set((data.fichaCorrida ?? []).map((ficha) => ficha.id));
+  let alterado = false;
+  const pagamentosCooperado = (data.pagamentosCooperado ?? []).map((pagamento) => {
+    if (pagamento.status !== "confirmado" || !(pagamento.fichaIds ?? []).length) return pagamento;
+    if (pagamento.fichaIds.every((id) => fichasPorId.has(id))) return pagamento;
+    const fichaIds = new Set(pagamento.fichaIds);
+    const notaPedidoIds = new Set(pagamento.notaPedidoIds ?? []);
+    const alvo = resolverCooperadoIdCanonico(data, pagamento.cooperadoId, pagamento.cooperativaId);
+    for (const ficha of data.fichaCorrida ?? []) {
+      if (fichaIds.has(ficha.id) || ficha.cooperativaId !== pagamento.cooperativaId) continue;
+      if (resolverCooperadoIdCanonico(data, ficha.cooperadoId, ficha.cooperativaId) !== alvo) continue;
+      const nota = notas.get(ficha.notaPedidoId);
+      if (!nota || !pagamentoCobreFichaRestaurada(data, pagamento, nota, ficha.cooperadoId, ficha.cooperativaId)) continue;
+      fichaIds.add(ficha.id);
+      notaPedidoIds.add(nota.id);
+    }
+    if (fichaIds.size === pagamento.fichaIds.length) return pagamento;
+    alterado = true;
+    return { ...pagamento, fichaIds: [...fichaIds], notaPedidoIds: [...notaPedidoIds] };
+  });
+  return alterado ? { ...data, pagamentosCooperado } : data;
+}
+
 export function notaQuitadaPorPagamentoCooperativaRegistrado(
   data: AppData,
   nota: NotaPedido,
@@ -1899,6 +1958,7 @@ export function notaQuitadaPorPagamentoCooperativaRegistrado(
     if (coopId && p.cooperativaId && p.cooperativaId !== coopId) continue;
 
     if (p.notaPedidoIds?.includes(nota.id)) return true;
+    if (pagamentoCobreFichaRestaurada(data, p, nota, alvo, coopId)) return true;
 
     const meses = getMesesReferenciaPagamento(p);
     if (!meses.includes(nota.mesReferencia)) continue;
@@ -3359,10 +3419,8 @@ export function registrarPagamentoCooperado(
       (confirmado.fichaIds?.length ?? 0) > 0 || (confirmado.notaPedidoIds?.length ?? 0) > 0
         ? { fichaIds: confirmado.fichaIds ?? [], notaPedidoIds: confirmado.notaPedidoIds ?? [] }
         : undefined;
-    const coopIdResolved =
-      next.cooperados.find((c) => c.id === cooperadoCanonico)?.cooperativaId ?? coopId ?? "";
     next = marcarFichaComoPaga(next, cooperadoCanonico, mes, responsavel, escopoReparo);
-    next = marcarValoresAvulsosPagosMes(next, cooperadoCanonico, mes, coopIdResolved);
+    next = marcarValoresAvulsosDoPagamento(next, confirmado);
   }
 
   const mesesPrecisamNovoPagamento = mesesPagamento.filter((mes) => {
@@ -3419,7 +3477,6 @@ export function registrarPagamentoCooperado(
 
   for (const mes of mesesPrecisamNovoPagamento) {
     next = marcarFichaComoPaga(next, cooperadoCanonico, mes, responsavel, escopoMarcacao);
-    next = marcarValoresAvulsosPagosMes(next, cooperadoCanonico, mes, coopIdResolved);
   }
 
   next = {
@@ -3460,9 +3517,8 @@ export function finalizarPagamentoCooperadoConfirmado(
       const jaNoCaixa = (data.livroCaixa ?? []).some(
         (l) => l.origemId === `pg_caixa_${pagamentoId}` && l.tipo === "debito"
       );
-      if (jaNoCaixa) return data;
-      const confirmado = data.pagamentosCooperado.find((p) => p.id === pagamentoId);
-      return confirmado ? lancarPagamentoCooperadoNoCaixa(data, confirmado) : data;
+      const baixado = marcarValoresAvulsosDoPagamento(data, pagamento);
+      return jaNoCaixa ? baixado : lancarPagamentoCooperadoNoCaixa(baixado, pagamento);
     }
   }
 
@@ -3531,6 +3587,7 @@ export function finalizarPagamentoCooperadoConfirmado(
   const canonico = resolverCooperadoIdCanonico(next, pagamento.cooperadoId, coopId);
   const confirmado = next.pagamentosCooperado.find((p) => p.id === pagamentoId);
   if (confirmado?.status === "confirmado") {
+    next = marcarValoresAvulsosDoPagamento(next, confirmado);
     next = lancarPagamentoCooperadoNoCaixa(next, confirmado);
   }
 
@@ -3705,12 +3762,7 @@ export function marcarFichaComoPaga(
   const now = new Date().toISOString();
   const fichaIdsPagamento = new Set(escopo?.fichaIds ?? []);
   const notaIdsPagamento = new Set(escopo?.notaPedidoIds ?? []);
-  const escopoExplicito =
-    (fichaIdsPagamento.size > 0 || notaIdsPagamento.size > 0) &&
-    pagamentoEscopoIdsResolvemNoAppData(data, {
-      fichaIds: [...fichaIdsPagamento],
-      notaPedidoIds: [...notaIdsPagamento],
-    } as PagamentoCooperadoRegistro);
+  const escopoExplicito = fichaIdsPagamento.size > 0 || notaIdsPagamento.size > 0;
 
   const pertenceCooperadoMes = (f: FichaCorrida): boolean =>
     fichaPertenceCooperado(data, f, cooperadoId, coopId) && f.mesReferencia === mesReferencia;

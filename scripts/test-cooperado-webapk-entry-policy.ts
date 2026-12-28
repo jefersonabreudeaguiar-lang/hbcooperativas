@@ -43,4 +43,19 @@ const manifest = buildWebAppManifest();
 assert.ok(manifest.start_url.includes("/login") && manifest.start_url.includes("hb-pwa="), "manifest start_url login direto");
 assert.ok(manifest.shortcuts[0].url.includes("pwa-launch.html"), "atalhos passam pelo launch");
 
+const dominioOficial = "https://hbcooperativas.com";
+const appUrlAnterior = process.env.NEXT_PUBLIC_APP_URL;
+try {
+  process.env.NEXT_PUBLIC_APP_URL = "https://hbcooperativas.vercel.app";
+  const oficial = buildWebAppManifest(new Request(`${dominioOficial}/manifest.webmanifest`));
+  assert.equal(oficial.scope, `${dominioOficial}/`);
+  assert.equal(new URL(oficial.start_url).origin, dominioOficial);
+  assert.ok(oficial.icons.every((icon) => new URL(icon.src).origin === dominioOficial));
+  assert.ok(oficial.shortcuts.every((shortcut) => new URL(shortcut.url).origin === dominioOficial));
+  assert.equal(new URL(oficial.share_target.action).origin, dominioOficial);
+} finally {
+  if (appUrlAnterior === undefined) delete process.env.NEXT_PUBLIC_APP_URL;
+  else process.env.NEXT_PUBLIC_APP_URL = appUrlAnterior;
+}
+
 console.log("OK test-cooperado-webapk-entry-policy");

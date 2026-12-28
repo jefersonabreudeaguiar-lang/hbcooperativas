@@ -1,4 +1,4 @@
-import type { AppData, ValorAvulsoReceber } from "@/types";
+import type { AppData, PagamentoCooperadoRegistro, ValorAvulsoReceber } from "@/types";
 import { resolverCooperadoIdCanonico } from "@/services/cooperadoCloudService";
 import { round2 } from "@/utils/calculations";
 
@@ -29,9 +29,32 @@ function avulsoPertenceCooperado(
   cooperativaId?: string
 ): boolean {
   const coopId = cooperativaId ?? data.cooperados.find((c) => c.id === cooperadoId)?.cooperativaId;
+  if (coopId && avulso.cooperativaId !== coopId) return false;
   const alvo = resolverCooperadoIdCanonico(data, cooperadoId, coopId);
   const dono = resolverCooperadoIdCanonico(data, avulso.cooperadoId, coopId ?? avulso.cooperativaId);
   return avulso.cooperadoId === cooperadoId || avulso.cooperadoId === alvo || dono === alvo;
+}
+
+function referenciasAvulsasDoPagamento(pagamento: PagamentoCooperadoRegistro): string[] {
+  return (pagamento.descontosExtras ?? []).flatMap((linha) =>
+    linha.referenciaId && (linha.origem === "credito_avulso" || linha.origem === "debito_avulso")
+      ? [linha.referenciaId]
+      : [],
+  );
+}
+
+export function marcarValoresAvulsosDoPagamento(data: AppData, pagamento: PagamentoCooperadoRegistro): AppData {
+  const ids = new Set(referenciasAvulsasDoPagamento(pagamento));
+  if (pagamento.status !== "confirmado" || !pagamento.cooperativaId || !ids.size) return data;
+  const now = new Date().toISOString();
+  let alterado = false;
+  const valoresAvulsosReceber = (data.valoresAvulsosReceber ?? []).map((avulso) => {
+    if (!ids.has(avulso.id) || avulso.status !== "pendente") return avulso;
+    if (!avulsoPertenceCooperado(data, avulso, pagamento.cooperadoId, pagamento.cooperativaId)) return avulso;
+    alterado = true;
+    return { ...avulso, status: "pago" as const, dataPagamento: (pagamento.pagoEm ?? now).slice(0, 10), updatedAt: now };
+  });
+  return alterado ? { ...data, valoresAvulsosReceber } : data;
 }
 
 export function valoresAvulsosDoCooperado(
@@ -39,8 +62,27 @@ export function valoresAvulsosDoCooperado(
   cooperadoId: string,
   cooperativaId?: string
 ): ValorAvulsoReceber[] {
-  return (data.valoresAvulsosReceber ?? [])
-    .filter((v) => avulsoPertenceCooperado(data, v, cooperadoId, cooperativaId))
+  const avulsos = (data.valoresAvulsosReceber ?? [])
+    .filter((v) => avulsoPertenceCooperado(data, v, cooperadoId, cooperativaId));
+  const pendentes = new Map(avulsos.filter((v) => v.status === "pendente").map((v) => [v.id, v]));
+  const quitacoes = new Map<string, PagamentoCooperadoRegistro>();
+  if (pendentes.size) {
+    for (const pagamento of data.pagamentosCooperado ?? []) {
+      if (pagamento.status !== "confirmado") continue;
+      for (const id of referenciasAvulsasDoPagamento(pagamento)) {
+        const avulso = pendentes.get(id);
+        if (avulso && pagamento.cooperativaId === avulso.cooperativaId &&
+          avulsoPertenceCooperado(data, avulso, pagamento.cooperadoId, pagamento.cooperativaId)) {
+          quitacoes.set(id, pagamento);
+        }
+      }
+    }
+  }
+  return avulsos
+    .map((avulso) => {
+      const pagamento = quitacoes.get(avulso.id);
+      return pagamento ? { ...avulso, status: "pago" as const, dataPagamento: pagamento.pagoEm?.slice(0, 10) } : avulso;
+    })
     .sort((a, b) => new Date(b.dataLancamento).getTime() - new Date(a.dataLancamento).getTime());
 }
 
@@ -100,6 +142,7 @@ export function valoresAvulsosPendentesParaMesPagamento(
   const alvo = mesesFichaEmAberto.length
     ? [...mesesFichaEmAberto].sort()[mesesFichaEmAberto.length - 1]
     : undefined;
+  if (alvo && !mesesFichaEmAberto.includes(mesReferencia)) return [];
   if (!alvo || mesReferencia !== alvo) return doMes;
   const ja = new Set(doMes.map((v) => v.id));
   const orfaos = valoresAvulsosDoCooperado(data, cooperadoId, cooperativaId).filter(
@@ -222,23 +265,6 @@ export function criarValorAvulsoReceber(
     ...data,
     valoresAvulsosReceber: [...(data.valoresAvulsosReceber ?? []), novo],
   };
-}
-
-export function marcarValoresAvulsosPagosMes(
-  data: AppData,
-  cooperadoId: string,
-  mesReferencia: string,
-  cooperativaId?: string
-): AppData {
-  const coopId = cooperativaId ?? data.cooperados.find((c) => c.id === cooperadoId)?.cooperativaId;
-  const now = new Date().toISOString();
-  const hoje = now.split("T")[0];
-  const valoresAvulsosReceber = (data.valoresAvulsosReceber ?? []).map((v) => {
-    if (v.mesReferencia !== mesReferencia || v.status !== "pendente") return v;
-    if (!avulsoPertenceCooperado(data, v, cooperadoId, coopId)) return v;
-    return { ...v, status: "pago" as const, dataPagamento: hoje, updatedAt: now };
-  });
-  return { ...data, valoresAvulsosReceber };
 }
 
 export function cancelarValorAvulsoReceber(data: AppData, id: string): AppData {

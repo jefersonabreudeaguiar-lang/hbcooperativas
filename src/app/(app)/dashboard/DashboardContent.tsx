@@ -87,6 +87,7 @@ import {
   requestVotacaoOperacionalSync,
 } from "@/services/syncRequest";
 import { cooperadoGaExibicaoZeradaPrecisaRecoveryNuvem } from "@/lib/cooperado/cooperadoGaExibicaoFinanceiraRecovery";
+import { staffGestaoHydrateIncompleto } from "@/lib/staff/staffOperacionalColdHydrate";
 import { useSyncStatus } from "@/components/sync/CooperativaSyncProvider";
 import { useCooperadoFluxoPadrao } from "@/hooks/useCooperadoFluxoPadrao";
 import { useCooperadoInicioValorReceberCardState } from "@/hooks/useCooperadoInicioValorReceberCardState";
@@ -954,6 +955,7 @@ function AdminDashboard() {
     revision: number;
     stats: AdminDashboardStats;
     fila: FilaDoDiaItem[];
+    financeiroCompleto: boolean;
   } | null>(null);
 
   const quickStats = useMemo(() => {
@@ -979,13 +981,14 @@ function AdminDashboard() {
       if (!d) return;
       const coopScope = meta.coopId || undefined;
       const fila = getFilaDoDiaCached(d, coopScope, meta.mes);
+      const financeiroCompleto = !staffGestaoHydrateIncompleto(d, coopScope);
       if (!adminStatsWorker) {
-        setWorkerHeavy({ coopId: meta.coopId, revision: deferredRevision, stats: getAdminStatsCached(d, coopScope), fila });
+        setWorkerHeavy({ coopId: meta.coopId, revision: deferredRevision, stats: getAdminStatsCached(d, coopScope), fila, financeiroCompleto });
         return;
       }
       void requestAdminStatsFromWorker(d, coopScope, undefined, deferredRevision)
         .then((stats) => {
-          if (!cancelled) setWorkerHeavy({ coopId: meta.coopId, revision: deferredRevision, stats, fila });
+          if (!cancelled) setWorkerHeavy({ coopId: meta.coopId, revision: deferredRevision, stats, fila, financeiroCompleto });
         })
         .catch(() => {
           /* totais ficam em “…” */
@@ -1008,8 +1011,7 @@ function AdminDashboard() {
   const statsComValores = currentHeavy?.stats;
   const stats = statsComValores ?? quickStats;
   const fila = currentHeavy?.fila ?? [];
-  const totaisFinanceirosPendentes =
-    adminStatsWorker ? !statsComValores : !statsComValores && Boolean(quickStats);
+  const totaisFinanceirosPendentes = !currentHeavy?.financeiroCompleto || currentHeavy.revision !== dataRevision;
 
   const primeiroDiaOpts = {
     role: navUser.role,
@@ -1175,11 +1177,14 @@ function AdminDashboard() {
       {stats ? (
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <StatCard
-            title="A pagar aos cooperados"
+            title="Saldo líquido a pagar"
             value={
               totaisFinanceirosPendentes ? "…" : formatCurrency(stats.valoresAPagar)
             }
             icon={<Wallet size={24} />}
+            subtitle={totaisFinanceirosPendentes
+              ? "Conferindo pagamentos e lançamentos"
+              : "Inclui entregas, cashback convertido e descontos pendentes"}
             variant="warning"
           />
           <StatCard

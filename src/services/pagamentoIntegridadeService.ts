@@ -18,6 +18,7 @@ import {
   fichaCobertaPorPagamentoCooperativa,
   getMesesReferenciaPagamento,
   notaQuitadaPorPagamentoCooperativaRegistrado,
+  reconciliarVinculosPixRestaurados,
   pagamentoEscopoIdsResolvemNoAppData,
   promoverPagamentosAguardandoConfirmadosPeloResponsavel,
 } from "@/services/notaPedidoService";
@@ -248,6 +249,7 @@ export function repararIntegridadePagamentosCooperativa(
 
 /** Com pagamento registrado, ficha do mês fica paga e pendente duplicada da mesma nota some. */
 export function alinharFichaComPagamentosCooperativa(data: AppData): AppData {
+  data = reconciliarVinculosPixRestaurados(data);
   const now = new Date().toISOString();
   let fichaCorrida = [...(data.fichaCorrida ?? [])];
   let changed = false;

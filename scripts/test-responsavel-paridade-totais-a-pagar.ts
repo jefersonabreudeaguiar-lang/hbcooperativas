@@ -4,7 +4,8 @@
  */
 import assert from "node:assert/strict";
 import { emptyInitialData } from "../src/mock/data.ts";
-import { getTotalAPagarCooperado } from "../src/services/notaPedidoService.ts";
+import { getTotalAPagarCooperado, registrarPagamentoCooperado } from "../src/services/notaPedidoService.ts";
+import { computeAdminStatsPure } from "../src/lib/performance/adminStatsComputeCore.ts";
 import { getRelatorioPagarCooperadoEmAberto, getTotalValoresAPagarEmAberto } from "../src/services/relatorioService.ts";
 import { totalValoresAPagarGestaoUnificado } from "../src/lib/responsavel/responsavelGestaoTotais.ts";
 import {
@@ -138,6 +139,33 @@ function assertParidade(data: typeof emptyInitialData, coopId: string) {
 }
 
 assertParidade(fixtureFichaPendente(), COOP);
+{
+  const antes = fixtureFichaPendente();
+  antes.notasPedido[0]!.dataEntrega = "2026-10-01";
+  antes.valoresAvulsosReceber = [{
+    id: "avulso-qa",
+    cooperativaId: COOP,
+    cooperadoId: "c1",
+    mesReferencia: "2026-09",
+    motivo: "Crédito fictício",
+    natureza: "credito",
+    valor: 25,
+    status: "pendente",
+    responsavel: "QA",
+    dataLancamento: "2026-09-30",
+    createdAt: "2026-09-30T00:00:00Z",
+    updatedAt: "2026-09-30T00:00:00Z",
+  }];
+  assertParidade(antes, COOP);
+  assert.equal(computeAdminStatsPure(antes, COOP).valoresAPagar, 125);
+  const pago = registrarPagamentoCooperado(antes, "c1", "2026-10", "QA");
+  assert.equal(pago.pagamentosCooperado[0]?.status, "confirmado");
+  assert.equal(pago.pagamentosCooperado[0]?.valorLiquido, 125);
+  assert.equal(pago.valoresAvulsosReceber?.[0]?.status, "pago");
+  const recarregado = JSON.parse(JSON.stringify(pago)) as typeof emptyInitialData;
+  assertParidade(recarregado, COOP);
+  assert.equal(computeAdminStatsPure(recarregado, COOP).valoresAPagar, 0);
+}
 assert.equal(responsavelBadgeFilaPagarCount({ cooperadosParaPagarCount: 12, aguardandoAssinaturaCount: 2, aguardandoVerificacaoCount: 1, cnpjDigits: "" }), 12);
 assert.equal(responsavelBadgeFilaPagarCount({ cooperadosParaPagarCount: 0, aguardandoAssinaturaCount: 2, aguardandoVerificacaoCount: 1, cnpjDigits: "" }), 0);
 assertParidade(fixtureNotaSemPixAposConfirmado(), COOP2);

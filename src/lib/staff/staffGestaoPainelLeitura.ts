@@ -3,6 +3,7 @@
  */
 import { mergeArquivosMensaisFromCloud } from "@/services/notaPedidoService";
 import { unirValoresAvulsosReceber } from "@/services/valoresAvulsosReceberService";
+import { mergePagamentosCooperadoFromCloud } from "@/services/pagamentoRegistroMerge";
 import type { AppData } from "@/types";
 import { getData, isAppDataWarm } from "@/services/dataStore";
 import {
@@ -34,8 +35,14 @@ export function alinharCatalogoSnapshotStaff(base: AppData, atual: AppData): App
     ...(atual.instituicoesExcluidas ?? []).map((e) => e.cooperativaId),
   ]);
 
+  const pagamentosBase = base.pagamentosCooperado ?? [];
+  const pagamentosAtuais = atual.pagamentosCooperado ?? [];
+  const pagamentos = pagamentosAtuais !== pagamentosBase && pagamentosAtuais.length
+    ? mergePagamentosCooperadoFromCloud(pagamentosBase, pagamentosAtuais)
+    : pagamentosBase;
   const next = {
     ...base,
+    pagamentosCooperado: pagamentos,
     arquivosMensais: mergeArquivosMensaisFromCloud(atual, base.arquivosMensais, atual.arquivosMensais),
     valoresAvulsosReceber: unirValoresAvulsosReceber(base.valoresAvulsosReceber, atual.valoresAvulsosReceber),
     instituicoes: [...base.instituicoes.filter((i) => !ids.has(i.cooperativaId)), ...atual.instituicoes],

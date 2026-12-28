@@ -33,6 +33,15 @@ export type WebAppManifestJson = {
 
 function originFromRequest(request?: Request): string {
   if (request) {
+    // O manifesto servido no domínio oficial deve manter a mesma origem
+    // mesmo quando a URL padrão do servidor ainda aponta para a Vercel.
+    const officialHost = "hbcooperativas.com";
+    const requestHosts = [
+      new URL(request.url).hostname,
+      request.headers.get("host"),
+      request.headers.get("x-forwarded-host"),
+    ];
+    if (requestHosts.some((host) => host?.toLowerCase() === officialHost)) return `https://${officialHost}`;
     try {
       return getAppBaseUrl(request);
     } catch {
