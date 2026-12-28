@@ -53,9 +53,17 @@ export async function compressFotoFileToBlob(
     const dataUrl = await compressDataUrl(raw, maxWidth, quality);
     return dataUrlToBlob(dataUrl);
   }
-  const objectUrl = URL.createObjectURL(file);
   try {
-    return await compressImageUrlToBlob(objectUrl, maxWidth, quality);
+    if (typeof createImageBitmap !== "function") {
+      return await compressImageUrlToBlob(await blobToDataUrl(file), maxWidth, quality);
+    }
+
+    const bitmap = await createImageBitmap(file);
+    try {
+      return await compressCanvasSourceToBlob(bitmap, maxWidth, quality);
+    } finally {
+      bitmap.close();
+    }
   } catch (error) {
     // O seletor de galeria pode entregar HEIC/HEIF sem MIME ou com extensão incorreta.
     // O contêiner ISO BMFF começa com a caixa ftyp, inclusive nesses casos.
@@ -65,15 +73,17 @@ export async function compressFotoFileToBlob(
     const { heicTo, isHeic } = await import("heic-to/csp");
     if (!(await isHeic(file))) throw error;
 
-    const jpeg = await heicTo({ blob: file, type: "image/jpeg", quality: 0.9 });
-    const jpegUrl = URL.createObjectURL(jpeg);
-    try {
-      return await compressImageUrlToBlob(jpegUrl, maxWidth, quality);
-    } finally {
-      URL.revokeObjectURL(jpegUrl);
+    if (typeof createImageBitmap !== "function") {
+      const jpeg = await heicTo({ blob: file, type: "image/jpeg", quality: 0.9 });
+      return await compressImageUrlToBlob(await blobToDataUrl(jpeg), maxWidth, quality);
     }
-  } finally {
-    URL.revokeObjectURL(objectUrl);
+
+    const bitmap = await heicTo({ blob: file, type: "bitmap" });
+    try {
+      return await compressCanvasSourceToBlob(bitmap, maxWidth, quality);
+    } finally {
+      bitmap.close();
+    }
   }
 }
 
@@ -112,6 +122,35 @@ export async function fingerprintFotoFile(file: File): Promise<string> {
   return `${file.size}-${file.lastModified}-${(h >>> 0).toString(36)}`;
 }
 
+async function compressCanvasSourceToBlob(
+  source: HTMLImageElement | ImageBitmap,
+  maxWidth: number,
+  quality: number,
+): Promise<Blob> {
+  const scale = Math.min(1, maxWidth / Math.max(source.width, 1));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(source.width * scale));
+  canvas.height = Math.max(1, Math.round(source.height * scale));
+  try {
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("Canvas indisponível.");
+    context.drawImage(source, 0, 0, canvas.width, canvas.height);
+    return await new Promise((resolve, reject) => {
+      canvas.toBlob(
+        (blob) => {
+          if (blob) resolve(blob);
+          else reject(new Error("Memória insuficiente para comprimir a foto."));
+        },
+        "image/jpeg",
+        quality,
+      );
+    });
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+}
+
 function compressImageUrlToBlob(src: string, maxWidth: number, quality: number): Promise<Blob> {
   if (typeof document === "undefined") {
     return Promise.reject(new Error("Canvas indisponível."));
@@ -120,33 +159,11 @@ function compressImageUrlToBlob(src: string, maxWidth: number, quality: number):
   return new Promise((resolve, reject) => {
     const img = new Image();
     img.onload = () => {
-      const scale = Math.min(1, maxWidth / Math.max(img.width, 1));
-      const w = Math.max(1, Math.round(img.width * scale));
-      const h = Math.max(1, Math.round(img.height * scale));
-      const canvas = document.createElement("canvas");
-      canvas.width = w;
-      canvas.height = h;
-      const ctx = canvas.getContext("2d");
-      if (!ctx) {
-        img.src = "";
-        reject(new Error("Canvas indisponível."));
-        return;
-      }
-      ctx.drawImage(img, 0, 0, w, h);
-      img.src = "";
-      canvas.toBlob(
-        (blob) => {
-          canvas.width = 0;
-          canvas.height = 0;
-          if (blob) resolve(blob);
-          else reject(new Error("Memória insuficiente para comprimir a foto."));
-        },
-        "image/jpeg",
-        quality
-      );
+      void compressCanvasSourceToBlob(img, maxWidth, quality).then(resolve, reject).finally(() => {
+        img.removeAttribute("src");
+      });
     };
     img.onerror = () => {
-      img.src = "";
       reject(new Error("Falha ao ler a imagem."));
     };
     img.src = src;
