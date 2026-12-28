@@ -123,8 +123,7 @@ export default function LivroCaixaPage() {
   const inicioMesIso = `${hojeIso.slice(0, 8)}01`;
   const [modoVisualizacao, setModoVisualizacao] = useState<"mes" | "periodo">("periodo");
   const [paginaPlanilha, setPaginaPlanilha] = useState(1);
-  const periodoInicializadoRef = useRef(false);
-  const [filtroDe, setFiltroDe] = useState(inicioMesIso);
+  const [filtroDeManual, setFiltroDe] = useState<string | null>(null);
   const [filtroAteManual, setFiltroAte] = useState<string | null>(null);
   const [saldoBancoTexto, setSaldoBancoTexto] = useState("");
   const [relatorioModo, setRelatorioModo] = useState<LivroCaixaRelatorioPlanilhaOpts["modo"]>("periodo");
@@ -199,16 +198,11 @@ export default function LivroCaixaPage() {
     );
   }, [dataCaixa, coopId, hojeIso]);
   const filtroAte = filtroAteManual ?? fimPeriodoPadrao;
-
-  useEffect(() => {
-    if (!dataCaixa || !coopId || periodoInicializadoRef.current) return;
-    // A primeira renderização pode ocorrer antes do pull dos pagamentos/caixa.
-    // Só fixa o período quando há histórico; senão novembro vazio fica preso na tela.
-    const inicio = inicioPeriodoLivroCaixaComHistorico(dataCaixa, coopId);
-    if (!inicio) return;
-    setFiltroDe(inicio);
-    periodoInicializadoRef.current = true;
-  }, [dataCaixa, coopId]);
+  const inicioPeriodoPadrao = useMemo(
+    () => dataCaixa && coopId ? inicioPeriodoLivroCaixaComHistorico(dataCaixa, coopId) : null,
+    [dataCaixa, coopId]
+  );
+  const filtroDe = filtroDeManual ?? inicioPeriodoPadrao ?? inicioMesIso;
 
   useEffect(() => {
     setPaginaPlanilha(1);
@@ -731,13 +725,21 @@ export default function LivroCaixaPage() {
           ) : (
             <div className="grid grid-cols-2 gap-3 flex-1 max-w-md">
               <FormField label="Início">
-                <Input type="date" value={filtroDe} onChange={(e) => { periodoInicializadoRef.current = true; setFiltroDe(e.target.value); }} />
+                <Input type="date" value={filtroDe} onChange={(e) => setFiltroDe(e.target.value || null)} />
               </FormField>
               <FormField label="Fim">
-                <Input type="date" value={filtroAte} onChange={(e) => { periodoInicializadoRef.current = true; setFiltroAte(e.target.value); }} />
+                <Input type="date" value={filtroAte} onChange={(e) => setFiltroAte(e.target.value || null)} />
               </FormField>
             </div>
           )}
+          <Button type="button" variant="secondary" onClick={() => {
+            setModoVisualizacao("periodo");
+            setFiltroDe(null);
+            setFiltroAte(null);
+            setAbaLivro("livro");
+          }}>
+            Ver todo o histórico
+          </Button>
         </div>
         <p className="text-xs text-gray-500 mt-3">
           O resumo de caixa usa a data do movimento e o valor líquido dos pagamentos. Brutos e retenções aparecem no detalhamento contábil.
