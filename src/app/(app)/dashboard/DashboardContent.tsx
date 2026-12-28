@@ -95,6 +95,8 @@ import { AvisosInicioSection } from "@/components/comunicado/AvisosInicioSection
 import { PrestacaoContasDashboardBanner } from "@/components/prestacao/PrestacaoContasDashboardBanner";
 import { getComunicadosCooperado } from "@/services/comunicadoService";
 import { prestacaoExigeAtencaoCooperado, prestacoesAtivasCooperado } from "@/services/prestacaoContasService";
+import { secureApiFetch } from "@/lib/security/clientSession";
+import type { PrestacaoContas } from "@/types";
 import { InicioResolvidosPanel } from "@/components/cooperado/InicioResolvidosPanel";
 import {
   resumoAssinaturaCadastroApp,
@@ -231,6 +233,42 @@ function CooperadoMuralInicio() {
   const { user, coopId, cooperadoId } = usePermissions();
   const tabActive = useCooperadoTabPanelActive("/dashboard");
   const titularId = user?.cooperadoId ?? cooperadoId;
+  const userId = user?.id;
+  const [prestacoesNuvem, setPrestacoesNuvem] = useState<{
+    sessionUserId: string;
+    prestacoes: PrestacaoContas[];
+  } | null>(null);
+  useEffect(() => {
+    if (!tabActive || !userId || !titularId) return;
+    const controller = new AbortController();
+    let pendente = false;
+    async function atualizarPrestacoes() {
+      if (pendente || document.hidden) return;
+      pendente = true;
+      try {
+        const response = await secureApiFetch("/api/cooperado/prestacoes-pendentes", {
+          cache: "no-store", signal: controller.signal,
+        });
+        if (!response.ok) return;
+        const result = await response.json() as NonNullable<typeof prestacoesNuvem>;
+        if (!controller.signal.aborted && result.sessionUserId === userId && Array.isArray(result.prestacoes)) {
+          setPrestacoesNuvem(result);
+        }
+      } catch {
+        // A leitura local continua disponível durante a reconexão.
+      } finally {
+        pendente = false;
+      }
+    }
+    void atualizarPrestacoes();
+    window.addEventListener("focus", atualizarPrestacoes);
+    window.addEventListener("online", atualizarPrestacoes);
+    return () => {
+      controller.abort();
+      window.removeEventListener("focus", atualizarPrestacoes);
+      window.removeEventListener("online", atualizarPrestacoes);
+    };
+  }, [tabActive, userId, titularId, coopId]);
   const mural = useAppDataSelectorForDomainsWhenActive(
     tabActive && Boolean(coopId && titularId),
     ["operacional", "shell"],
@@ -245,7 +283,9 @@ function CooperadoMuralInicio() {
   );
 
   const avisos = mural?.avisos.length ?? 0;
-  const pendencias = mural?.prestacoes.length ?? 0;
+  const prestacoes = prestacoesNuvem && prestacoesNuvem.sessionUserId === userId
+    ? prestacoesNuvem.prestacoes : mural?.prestacoes ?? [];
+  const pendencias = prestacoes.length;
 
   return (
     <section aria-label="Mural da cooperativa" className="mb-5 max-w-3xl space-y-3">
@@ -268,7 +308,7 @@ function CooperadoMuralInicio() {
         </Link>
       </nav>
       {mural && <AvisosInicioSection comunicados={mural.avisos} hideWhenEmpty />}
-      {mural?.prestacoes.map((prestacao) => <PrestacaoContasDashboardBanner key={prestacao.id} prestacao={prestacao} />)}
+      {prestacoes.map((prestacao) => <PrestacaoContasDashboardBanner key={prestacao.id} prestacao={prestacao} />)}
     </section>
   );
 }
