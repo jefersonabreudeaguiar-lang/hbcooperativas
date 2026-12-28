@@ -88,6 +88,9 @@ import {
 } from "@/services/syncRequest";
 import { cooperadoGaExibicaoZeradaPrecisaRecoveryNuvem } from "@/lib/cooperado/cooperadoGaExibicaoFinanceiraRecovery";
 import { staffGestaoHydrateIncompleto } from "@/lib/staff/staffOperacionalColdHydrate";
+import { syncOperacionalFromCloud } from "@/services/cooperativaSyncCloudService";
+import { syncNotasPedidoFromCloudStaffCoalesced } from "@/lib/performance/staffNotasPullCoordinator";
+import { getRelatorioLancamentosEmAbertoResponsavel } from "@/services/responsavelPainelIndex";
 import { useSyncStatus } from "@/components/sync/CooperativaSyncProvider";
 import { useCooperadoFluxoPadrao } from "@/hooks/useCooperadoFluxoPadrao";
 import { useCooperadoInicioValorReceberCardState } from "@/hooks/useCooperadoInicioValorReceberCardState";
@@ -946,20 +949,35 @@ function AdminDashboard() {
   }, [navUser?.id, navUser?.role, navUser?.cooperativaId, adminDataRevision]);
   useReconciliarLivroCaixaGestao(meta?.coopId, false);
 
-  const dataRevision = tabActive ? adminDataRevision : null;
-  const deferredRevision = useDeferredValue(dataRevision ?? -1);
+  const dataRevision = useAppDataDomainsRevisionWhenActive(tabActive, ["shell", "notas", "financeiro"]);
+  const deferredRevision = useDeferredValue(dataRevision);
+  const [financeiroVerificadoCnpj, setFinanceiroVerificadoCnpj] = useState("");
+  const tentativaFinanceiraRef = useRef("");
+
+  useEffect(() => {
+    const cnpj = meta?.cnpj ?? "";
+    if (!tabActive || cnpj.length !== 14 || tentativaFinanceiraRef.current === cnpj) return;
+    if (!isAppDataWarm() || !meta?.coopId) return;
+    tentativaFinanceiraRef.current = cnpj;
+    void Promise.all([
+      syncOperacionalFromCloud(cnpj, { skipDestructiveReset: true }),
+      syncNotasPedidoFromCloudStaffCoalesced(cnpj, { retryFull: false }),
+    ]).then(([result]) => {
+      if (result.ok && result.code === "ok") setFinanceiroVerificadoCnpj(cnpj);
+    }).catch(() => {});
+  }, [tabActive, syncing, meta?.cnpj, meta?.coopId, adminDataRevision]);
 
   const adminStatsWorker = isRqlAdminStatsWorkerEnabled();
   const [workerHeavy, setWorkerHeavy] = useState<{
     coopId: string;
-    revision: number;
+    revision: string;
     stats: AdminDashboardStats;
     fila: FilaDoDiaItem[];
     financeiroCompleto: boolean;
   } | null>(null);
 
   const quickStats = useMemo(() => {
-    if (!meta || deferredRevision == null || deferredRevision < 0) return null;
+    if (!meta || !tabActive || !deferredRevision) return null;
     try {
       const d = escolherStaffGestaoSnapshotParaLeitura(meta.coopId || undefined);
       if (!d) return null;
@@ -967,10 +985,10 @@ function AdminDashboard() {
     } catch {
       return null;
     }
-  }, [deferredRevision, meta?.coopId]);
+  }, [deferredRevision, meta?.coopId, tabActive]);
 
   useEffect(() => {
-    if (!meta || deferredRevision == null || deferredRevision < 0) {
+    if (!meta || !tabActive || !deferredRevision) {
       setWorkerHeavy(null);
       return;
     }
@@ -981,14 +999,20 @@ function AdminDashboard() {
       if (!d) return;
       const coopScope = meta.coopId || undefined;
       const fila = getFilaDoDiaCached(d, coopScope, meta.mes);
-      const financeiroCompleto = !staffGestaoHydrateIncompleto(d, coopScope);
+      const financeiroCompleto = financeiroVerificadoCnpj === meta.cnpj ||
+        (!meta.cnpj && !staffGestaoHydrateIncompleto(d, coopScope));
+      const fonte = isAppDataWarm() ? getData() : d;
+      const valoresAPagar = financeiroCompleto && coopScope
+        ? getRelatorioLancamentosEmAbertoResponsavel(fonte, coopScope).reduce((total, linha) => total + linha.total, 0)
+        : 0;
       if (!adminStatsWorker) {
-        setWorkerHeavy({ coopId: meta.coopId, revision: deferredRevision, stats: getAdminStatsCached(d, coopScope), fila, financeiroCompleto });
+        const stats = getAdminStatsCached(d, coopScope, { skipValoresAPagar: true });
+        setWorkerHeavy({ coopId: meta.coopId, revision: deferredRevision, stats: { ...stats, valoresAPagar }, fila, financeiroCompleto });
         return;
       }
-      void requestAdminStatsFromWorker(d, coopScope, undefined, deferredRevision)
+      void requestAdminStatsFromWorker(d, coopScope, { skipValoresAPagar: true }, getDataRevision())
         .then((stats) => {
-          if (!cancelled) setWorkerHeavy({ coopId: meta.coopId, revision: deferredRevision, stats, fila, financeiroCompleto });
+          if (!cancelled) setWorkerHeavy({ coopId: meta.coopId, revision: deferredRevision, stats: { ...stats, valoresAPagar }, fila, financeiroCompleto });
         })
         .catch(() => {
           /* totais ficam em “…” */
@@ -1001,7 +1025,7 @@ function AdminDashboard() {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [adminStatsWorker, deferredRevision, meta?.coopId, meta?.mes]);
+  }, [adminStatsWorker, deferredRevision, financeiroVerificadoCnpj, meta?.cnpj, meta?.coopId, meta?.mes, tabActive]);
 
   if (!navUser || !meta) return <PageSkeleton />;
 
