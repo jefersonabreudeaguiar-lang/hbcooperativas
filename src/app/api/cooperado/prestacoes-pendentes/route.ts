@@ -1,13 +1,13 @@
 import { NextResponse } from "next/server";
 import { requireApiAuth, requireCooperativaAccess } from "@/lib/security/apiGuard";
 import { getSupabaseAdmin } from "@/lib/supabase/admin";
-import { fetchOperacionalSync } from "@/lib/supabase/cooperativaSyncStorage";
+import { fetchOperacionalSync, uploadOperacionalSync } from "@/lib/supabase/cooperativaSyncStorage";
 import { fetchCooperadosFromStorage } from "@/lib/supabase/cooperadosStorage";
 import { emptyInitialData } from "@/mock/data";
-import { prestacaoExigeAtencaoCooperado, prestacoesAtivasCooperado } from "@/services/prestacaoContasService";
+import { adicionarNotasPrestacao, prestacaoExigeAtencaoCooperado, prestacoesDoCooperado } from "@/services/prestacaoContasService";
 import { normalizeCnpj } from "@/utils/cooperativa";
 
-export async function GET(request: Request) {
+async function handle(request: Request) {
   const auth = await requireApiAuth(request);
   if (!auth.ok) return auth.response;
   const session = auth.session;
@@ -28,12 +28,41 @@ export async function GET(request: Request) {
     ]);
     if (!op || !cooperativa?.id) throw new Error("Dados indisponíveis");
     const coopId = String(cooperativa.id);
-    const prestacoes = prestacoesAtivasCooperado({
+    let data = {
       ...emptyInitialData,
       cooperados: cooperados.map((c) => ({ ...c, cooperativaId: coopId })),
       prestacoesContas: op.prestacoesContas ?? [],
       prestacoesContasExcluidas: op.prestacoesContasExcluidas ?? [],
-    }, session.cooperadoId, coopId).filter(prestacaoExigeAtencaoCooperado);
+    };
+    const listar = () => prestacoesDoCooperado(data, session.cooperadoId!, coopId);
+    if (request.method === "POST") {
+      const body = await request.json().catch(() => null);
+      const prestacao = listar().find((p) => p.id === body?.prestacaoId);
+      if (!prestacao) return NextResponse.json({ error: "Prestação indisponível." }, { status: 404 });
+      const { id, fotoDataUrl, valorNota } = body;
+      if (typeof id !== "string" || !/^pcn_[\w-]{1,90}$/.test(id) ||
+          typeof fotoDataUrl !== "string" || fotoDataUrl.length > 1_500_000 ||
+          !/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/]+=*$/.test(fotoDataUrl) ||
+          typeof valorNota !== "number" || !Number.isSafeInteger(Math.round(valorNota * 100)) || valorNota < 0.01) {
+        return NextResponse.json({ error: "Confira a foto e o valor da nota." }, { status: 400 });
+      }
+      if (!prestacao.notas.some((nota) => nota.id === id)) {
+        if (prestacao.status === "conferida" || op.fullReset) {
+          return NextResponse.json({ error: "Esta prestação está fechada para novos envios." }, { status: 409 });
+        }
+        const next = adicionarNotasPrestacao(data, prestacao.id, [{
+          id, fotoDataUrl, valorNota: Math.round(valorNota * 100) / 100,
+          conferido: false, enviadoEm: new Date().toISOString(),
+        }]);
+        const saved = await uploadOperacionalSync(db, cnpj, {
+          ...op, prestacoesContas: next.prestacoesContas, updatedAt: new Date().toISOString(),
+        }, { existingOperacional: op });
+        if (!saved.ok) throw new Error(saved.error);
+        data = { ...data, prestacoesContas: next.prestacoesContas ?? [] };
+      }
+    }
+    const todas = new URL(request.url).searchParams.get("view") === "todas";
+    const prestacoes = listar().filter((p) => todas || prestacaoExigeAtencaoCooperado(p));
 
     return NextResponse.json({
       sessionUserId: session.sub,
@@ -50,3 +79,6 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: "Não foi possível atualizar as prestações." }, { status: 503 });
   }
 }
+
+export const GET = handle;
+export const POST = handle;

@@ -27,12 +27,10 @@ import { resolveCooperativaCnpj } from "@/services/notaPedidoCloudService";
 import { secureApiFetch } from "@/lib/security/clientSession";
 import { pushOperacionalToCloud, syncOperacionalFromCloud } from "@/services/cooperativaSyncCloudService";
 import {
-  adicionarNotasPrestacao,
   atualizarNotaPrestacao,
   conferirNotaPrestacao,
   criarPrestacaoContas,
   excluirPrestacaoContas,
-  prestacoesAtivasCooperado,
   prestacoesCooperativa,
   prestacoesDoCooperado,
   TIPO_REPASSE_LABELS,
@@ -40,7 +38,7 @@ import {
   tituloPrestacaoCooperado,
   valorRestantePrestacao,
 } from "@/services/prestacaoContasService";
-import { compressFotoFile, makeFotoThumbnail } from "@/utils/fotoEntrega";
+import { compressFotoFile } from "@/utils/fotoEntrega";
 import { formatCurrency, formatDate } from "@/utils/format";
 import type { PrestacaoContas, TipoRepassePrestacao, AppData } from "@/types";
 
@@ -451,15 +449,34 @@ function CooperadoView({
   const [enviando, setEnviando] = useState(false);
   const [preview, setPreview] = useState<string[]>([]);
   const [previewValores, setPreviewValores] = useState<string[]>([]);
+  const idsNotas = useRef<string[]>([]);
+  const [remotas, setRemotas] = useState<PrestacaoContas[] | null>(null);
+  const [erro, setErro] = useState("");
+  const [carregando, setCarregando] = useState(true);
+  const [tentativa, setTentativa] = useState(0);
+  const url = "/api/cooperado/prestacoes-pendentes?view=todas";
 
-  const ativas = useMemo(
-    () => prestacoesAtivasCooperado(data, cooperadoId, coopId),
-    [data, cooperadoId, coopId]
-  );
+  useEffect(() => {
+    if (!user?.id) return;
+    const controller = new AbortController();
+    setCarregando(true);
+    setErro("");
+    void secureApiFetch(url, { cache: "no-store", signal: controller.signal })
+      .then(async (response) => {
+        if (!response.ok) throw new Error("Não foi possível consultar suas prestações.");
+        const result = await response.json();
+        if (!controller.signal.aborted && result.sessionUserId === user.id) setRemotas(result.prestacoes);
+      })
+      .catch(() => { if (!controller.signal.aborted) setErro("Não foi possível consultar suas prestações."); })
+      .finally(() => { if (!controller.signal.aborted) setCarregando(false); });
+    return () => controller.abort();
+  }, [user?.id, tentativa, url]);
+
   const historico = useMemo(
-    () => prestacoesDoCooperado(data, cooperadoId, coopId),
-    [data, cooperadoId, coopId]
+    () => remotas ?? prestacoesDoCooperado(data, cooperadoId, coopId),
+    [remotas, data, cooperadoId, coopId]
   );
+  const ativas = useMemo(() => historico.filter((p) => p.status !== "conferida"), [historico]);
 
   const selecionada = ativas.find((p) => p.id === prestacaoId) ?? ativas[0];
 
@@ -469,13 +486,19 @@ function CooperadoView({
 
   const onFotos = async (files: FileList | null) => {
     if (!files?.length) return;
-    const urls: string[] = [];
-    for (let i = 0; i < files.length; i++) {
-      const compressed = await compressFotoFile(files[i]);
-      urls.push(compressed);
+    setErro("");
+    try {
+      const urls = await Promise.all(Array.from(files, (file) => compressFotoFile(file)));
+      if (urls.some((url) => url.length > 1_500_000)) {
+        throw new Error("Uma foto ficou grande demais. Tire outra foto ou escolha um arquivo menor.");
+      }
+      setPreview((prev) => [...prev, ...urls]);
+      setPreviewValores((prev) => [...prev, ...urls.map(() => "")]);
+    } catch (error) {
+      setErro(error instanceof Error ? error.message : "Não foi possível preparar as fotos.");
+    } finally {
+      if (fileRef.current) fileRef.current.value = "";
     }
-    setPreview((prev) => [...prev, ...urls]);
-    setPreviewValores((prev) => [...prev, ...urls.map(() => "")]);
   };
 
   const enviarNotas = async () => {
@@ -488,42 +511,37 @@ function CooperadoView({
     }
 
     setEnviando(true);
+    setErro("");
     try {
-      const notas = await Promise.all(
-        preview.map(async (full, i) => {
-          const thumb = await makeFotoThumbnail(full);
-          return {
-            id: generateId("pcn"),
-            fotoDataUrl: full,
-            fotoMiniatura: thumb,
-            valorNota: valores[i],
-            conferido: false,
-            enviadoEm: new Date().toISOString(),
-          };
-        })
-      );
-
-      updateData((d) => {
-        const next = adicionarNotasPrestacao(d, selecionada.id, notas);
-        return addAuditEntry(next, {
-          entityType: "financeiro",
-          entityId: selecionada.id,
-          action: "editar",
-          userId: user.id,
-          userName: user.name,
-          changes: `${notas.length} nota(s) enviada(s) na prestação de contas`,
+      for (const [i, fotoDataUrl] of preview.entries()) {
+        const id = idsNotas.current[i] ??= generateId("pcn");
+        const response = await secureApiFetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ prestacaoId: selecionada.id, id, fotoDataUrl, valorNota: valores[i] }),
         });
-      });
-
+        const result = await response.json().catch(() => null);
+        if (!response.ok || result?.sessionUserId !== user.id) {
+          throw new Error(result?.error ?? "Não foi possível enviar a nota.");
+        }
+        setRemotas(result.prestacoes);
+      }
+      idsNotas.current = [];
       setPreview([]);
       setPreviewValores([]);
       if (fileRef.current) fileRef.current.value = "";
+    } catch (error) {
+      setErro(error instanceof Error ? error.message : "Não foi possível enviar as fotos.");
     } finally {
       setEnviando(false);
     }
   };
 
   if (ativas.length === 0 && historico.length === 0) {
+    if (carregando) return <p role="status">Carregando suas prestações…</p>;
+    if (erro) return <AlertBanner variant="error" title={erro}>
+      <Button variant="secondary" onClick={() => setTentativa((n) => n + 1)}>Tentar novamente</Button>
+    </AlertBanner>;
     return (
       <AlertBanner variant="info" title="Nenhuma prestação pendente">
         Quando a cooperativa registrar um repasse para você, aparecerá aqui para enviar as fotos das notas.
@@ -533,6 +551,7 @@ function CooperadoView({
 
   return (
     <div className="space-y-6">
+      {erro && <AlertBanner variant="error" title={erro} />}
       {selecionada && (() => {
         const resumo = resumoValoresPrestacao(selecionada);
         return (
@@ -565,7 +584,7 @@ function CooperadoView({
 
           {ativas.length > 1 && (
             <FormField label="Prestação">
-              <Select value={selecionada.id} onChange={(e) => setPrestacaoId(e.target.value)}>
+              <Select value={selecionada.id} disabled={preview.length > 0 || enviando} onChange={(e) => setPrestacaoId(e.target.value)}>
                 {ativas.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.historico} — {formatCurrency(valorRestantePrestacao(p))}
@@ -588,7 +607,7 @@ function CooperadoView({
               className="hidden"
               onChange={(e) => void onFotos(e.target.files)}
             />
-            <Button variant="secondary" className="w-full mb-4" onClick={() => fileRef.current?.click()}>
+            <Button variant="secondary" disabled={enviando} className="w-full mb-4" onClick={() => fileRef.current?.click()}>
               <Camera size={18} /> Tirar / escolher fotos
             </Button>
 
@@ -696,7 +715,7 @@ export default function PrestacaoContasPage() {
       {!isCooperado && coopId ? (
         <ResponsavelView coopId={coopId} data={data} />
       ) : isCooperado && cooperadoId && coopId ? (
-        <CooperadoView cooperadoId={cooperadoId} coopId={coopId} data={data} />
+        <CooperadoView key={user.id} cooperadoId={user.cooperadoId ?? cooperadoId} coopId={coopId} data={data} />
       ) : (
         <AlertBanner variant="warning" title="Acesso não configurado">
           Vincule este usuário a um cooperado ou perfil de responsável.
