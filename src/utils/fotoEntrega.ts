@@ -56,6 +56,22 @@ export async function compressFotoFileToBlob(
   const objectUrl = URL.createObjectURL(file);
   try {
     return await compressImageUrlToBlob(objectUrl, maxWidth, quality);
+  } catch (error) {
+    // O seletor de galeria pode entregar HEIC/HEIF sem MIME ou com extensão incorreta.
+    // O contêiner ISO BMFF começa com a caixa ftyp, inclusive nesses casos.
+    const header = await file.slice(4, 8).text();
+    if (header !== "ftyp") throw error;
+
+    const { heicTo, isHeic } = await import("heic-to/csp");
+    if (!(await isHeic(file))) throw error;
+
+    const jpeg = await heicTo({ blob: file, type: "image/jpeg", quality: 0.9 });
+    const jpegUrl = URL.createObjectURL(jpeg);
+    try {
+      return await compressImageUrlToBlob(jpegUrl, maxWidth, quality);
+    } finally {
+      URL.revokeObjectURL(jpegUrl);
+    }
   } finally {
     URL.revokeObjectURL(objectUrl);
   }

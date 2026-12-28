@@ -528,7 +528,7 @@ function CooperadoView({
       setPreview((prev) => [...prev, ...lidas]);
       const avisos = [];
       if (selecionadas.length > vagas) avisos.push("O limite é de 10 fotos por envio.");
-      if (falhas) avisos.push(`${falhas} foto(s) não puderam ser lidas. Use JPG, PNG ou uma captura de tela dessas fotos.`);
+      if (falhas) avisos.push(`${falhas} foto(s) não puderam ser abertas. Tente selecionar os arquivos novamente ou use uma captura de tela.`);
       setErro(avisos.join(" "));
     } finally {
       if (cameraRef.current) cameraRef.current.value = "";
@@ -638,7 +638,7 @@ function CooperadoView({
             <input
               ref={galeriaRef}
               type="file"
-              accept="image/*"
+              accept="image/*,.heic,.heif"
               multiple
               className="hidden"
               onChange={(e) => void onFotos(e.target.files)}
