@@ -79,9 +79,9 @@ function recalcValorConferidoNotas(notas: PrestacaoContasNota[]): number {
   );
 }
 
-/** Saldo a prestar — abate o valor informado em cada nota enviada. */
+/** O saldo baixa após a conferência de cada nota. */
 export function valorRestantePrestacao(p: PrestacaoContas): number {
-  return Math.max(0, round2(p.valorRepasse - totalValorNotasPrestacao(p)));
+  return Math.max(0, round2(p.valorRepasse - recalcValorConferidoNotas(p.notas ?? [])));
 }
 
 export interface ResumoValoresPrestacao {
@@ -94,11 +94,10 @@ export interface ResumoValoresPrestacao {
 
 export function resumoValoresPrestacao(p: PrestacaoContas): ResumoValoresPrestacao {
   const notas = p.notas ?? [];
-  const abatido = totalValorNotasPrestacao(p);
   const conferido = recalcValorConferidoNotas(notas);
   return {
     repasse: p.valorRepasse,
-    abatido,
+    abatido: conferido,
     restante: valorRestantePrestacao(p),
     conferido,
     notasAguardando: notas.filter(

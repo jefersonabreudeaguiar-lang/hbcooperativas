@@ -39,19 +39,18 @@ async function handle(request: Request) {
       const body = await request.json().catch(() => null);
       const prestacao = listar().find((p) => p.id === body?.prestacaoId);
       if (!prestacao) return NextResponse.json({ error: "Prestação indisponível." }, { status: 404 });
-      const { id, fotoDataUrl, valorNota } = body;
+      const { id, fotoDataUrl } = body;
       if (typeof id !== "string" || !/^pcn_[\w-]{1,90}$/.test(id) ||
           typeof fotoDataUrl !== "string" || fotoDataUrl.length > 1_500_000 ||
-          !/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/]+=*$/.test(fotoDataUrl) ||
-          typeof valorNota !== "number" || !Number.isSafeInteger(Math.round(valorNota * 100)) || valorNota < 0.01) {
-        return NextResponse.json({ error: "Confira a foto e o valor da nota." }, { status: 400 });
+          !/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/]+=*$/.test(fotoDataUrl)) {
+        return NextResponse.json({ error: "Confira a foto da nota." }, { status: 400 });
       }
       if (!prestacao.notas.some((nota) => nota.id === id)) {
         if (prestacao.status === "conferida" || op.fullReset) {
           return NextResponse.json({ error: "Esta prestação está fechada para novos envios." }, { status: 409 });
         }
         const next = adicionarNotasPrestacao(data, prestacao.id, [{
-          id, fotoDataUrl, valorNota: Math.round(valorNota * 100) / 100,
+          id, fotoDataUrl, valorNota: 0,
           conferido: false, enviadoEm: new Date().toISOString(),
         }]);
         const saved = await uploadOperacionalSync(db, cnpj, {

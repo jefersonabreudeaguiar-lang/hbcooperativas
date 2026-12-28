@@ -32,7 +32,7 @@ import { reconciliarFichaFromNotasConferidas } from "@/services/notaPedidoServic
 import { idsDuplicadosInconsistentesFichaCorrida } from "@/services/fichaCorridaPagamentoGuard";
 import { markHbStaleBeforeOperacionalUpload } from "@/modules/hb-credit/engine/operationalAuthoritativeCreditBaseChange";
 import { fetchCooperadosFromStorage } from "@/lib/supabase/cooperadosStorage";
-import { criarPrestacaoContas, TIPO_REPASSE_LABELS } from "@/services/prestacaoContasService";
+import { atualizarNotaPrestacao, conferirNotaPrestacao, criarPrestacaoContas, TIPO_REPASSE_LABELS } from "@/services/prestacaoContasService";
 import type { AppData, PrestacaoContas } from "@/types";
 
 export const dynamic = "force-dynamic";
@@ -122,6 +122,39 @@ async function writeSync(request: Request) {
   }
 
   const section = String(body.section);
+  if (section === "conferir-prestacao") {
+    const { prestacaoId, notaId, valorNota, dataNota, localDespesa } = body.payload;
+    if (typeof prestacaoId !== "string" || typeof notaId !== "string" ||
+        typeof valorNota !== "number" || valorNota < 0.01 || !Number.isSafeInteger(Math.round(valorNota * 100))) {
+      return NextResponse.json({ error: "Informe um valor válido para a nota." }, { status: 400 });
+    }
+    const op = await fetchOperacionalSync(supabase, cnpj);
+    if (!op || op.fullReset) return NextResponse.json({ error: "Dados indisponíveis para conferência." }, { status: 409 });
+    const prestacao = op.prestacoesContas?.find((p) => p.id === prestacaoId);
+    const nota = prestacao?.notas.find((n) => n.id === notaId);
+    if (!nota || op.prestacoesContasExcluidas?.some((p) => p.id === prestacaoId)) {
+      return NextResponse.json({ error: "Nota não encontrada." }, { status: 404 });
+    }
+    if (nota.conferido) return NextResponse.json({ success: true, prestacao });
+    const data = { prestacoesContas: op.prestacoesContas } as AppData;
+    const editado = atualizarNotaPrestacao(data, prestacaoId, notaId, {
+      valorNota: Math.round(valorNota * 100) / 100,
+      ...(typeof dataNota === "string" && /^\d{4}-\d{2}-\d{2}$/.test(dataNota) ? { dataNota } : {}),
+      ...(typeof localDespesa === "string" ? { localDespesa: localDespesa.trim().slice(0, 240) } : {}),
+    });
+    const next = conferirNotaPrestacao(editado, prestacaoId, notaId);
+    const saved = await uploadOperacionalSync(supabase, cnpj, {
+      ...op, prestacoesContas: next.prestacoesContas, updatedAt: new Date().toISOString(),
+    }, { existingOperacional: op });
+    if (!saved.ok) return NextResponse.json({ error: "Não foi possível lançar a conferência." }, { status: 503 });
+    if (guard.session) {
+      await logServerMutationAudit(supabase, guard.session, cnpj, {
+        action: "editar", entityType: "prestacao_contas", entityId: prestacaoId,
+        summary: "Nota da prestação conferida e lançada.",
+      });
+    }
+    return NextResponse.json({ success: true, prestacao: next.prestacoesContas.find((p) => p.id === prestacaoId) });
+  }
   if (section === "prestacao") {
     const p = body.payload as Partial<PrestacaoContas>;
     if (typeof p.id !== "string" || !/^pc_[\w-]{1,90}$/.test(p.id) ||

@@ -29,7 +29,6 @@ import { secureApiFetch } from "@/lib/security/clientSession";
 import { pushOperacionalToCloud, syncOperacionalFromCloud } from "@/services/cooperativaSyncCloudService";
 import {
   atualizarNotaPrestacao,
-  conferirNotaPrestacao,
   criarPrestacaoContas,
   excluirPrestacaoContas,
   prestacoesCooperativa,
@@ -42,6 +41,8 @@ import {
 import { compressFotoFile } from "@/utils/fotoEntrega";
 import { formatCurrency, formatDate } from "@/utils/format";
 import type { PrestacaoContas, TipoRepassePrestacao, AppData } from "@/types";
+
+const LIMITE_FOTOS_PRESTACAO = 10;
 
 const STATUS_LABELS: Record<PrestacaoContas["status"], string> = {
   pendente: "Aguardando notas",
@@ -138,19 +139,37 @@ function ResponsavelView({ coopId, data }: { coopId: string; data: AppData }) {
     updateData((d) => atualizarNotaPrestacao(d, prestacaoId, notaId, patch));
   };
 
-  const conferir = (prestacaoId: string, notaId: string) => {
-    if (!user) return;
-    updateData((d) => {
-      const next = conferirNotaPrestacao(d, prestacaoId, notaId);
-      return addAuditEntry(next, {
-        entityType: "financeiro",
-        entityId: prestacaoId,
-        action: "aprovar",
-        userId: user.id,
-        userName: user.name,
-        changes: "Nota conferida na prestação de contas",
+  const [notaEmConferencia, setNotaEmConferencia] = useState<string | null>(null);
+  const conferir = async (prestacaoId: string, notaId: string) => {
+    if (!user || notaEmConferencia) return;
+    const d = getData();
+    const nota = prestacoesCooperativa(d, coopId).find((p) => p.id === prestacaoId)?.notas.find((n) => n.id === notaId);
+    if (!nota || !(Number(nota.valorNota) > 0)) return;
+    setNotaEmConferencia(notaId);
+    setErroPublicacao("");
+    try {
+      const cnpj = await resolveCooperativaCnpj(d, coopId, user);
+      if (!cnpj) throw new Error("Cooperativa indisponível.");
+      const response = await secureApiFetch("/api/cooperativa-sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          cnpj, section: "conferir-prestacao",
+          payload: { prestacaoId, notaId, valorNota: nota.valorNota, dataNota: nota.dataNota, localDespesa: nota.localDespesa },
+        }),
       });
-    });
+      const result = await response.json().catch(() => null);
+      if (!response.ok || result?.prestacao?.id !== prestacaoId) throw new Error(result?.error ?? "Falha ao lançar a conferência.");
+      const publicada: PrestacaoContas = { ...result.prestacao, cooperativaId: coopId };
+      updateData((current) => ({
+        ...current,
+        prestacoesContas: (current.prestacoesContas ?? []).map((p) => p.id === prestacaoId ? publicada : p),
+      }));
+    } catch (error) {
+      setErroPublicacao(error instanceof Error ? error.message : "Falha ao lançar a conferência.");
+    } finally {
+      setNotaEmConferencia(null);
+    }
   };
 
   const excluirPrestacao = async () => {
@@ -371,10 +390,10 @@ function ResponsavelView({ coopId, data }: { coopId: string; data: AppData }) {
                                   </div>
                                 ) : (
                                   <Button
-                                    onClick={() => conferir(p.id, nota.id)}
-                                    disabled={!(Number(nota.valorNota) > 0)}
+                                    onClick={() => void conferir(p.id, nota.id)}
+                                    disabled={Boolean(notaEmConferencia) || !(Number(nota.valorNota) > 0)}
                                   >
-                                    <CheckCircle2 size={16} /> Conferido
+                                    <CheckCircle2 size={16} /> Lançar conferência
                                   </Button>
                                 )}
                               </div>
@@ -450,7 +469,8 @@ function CooperadoView({
   const [prestacaoId, setPrestacaoId] = useState<string | null>(null);
   const [enviando, setEnviando] = useState(false);
   const [preview, setPreview] = useState<string[]>([]);
-  const [previewValores, setPreviewValores] = useState<string[]>([]);
+  const [preparandoFotos, setPreparandoFotos] = useState(false);
+  const lendoFotos = useRef(false);
   const idsNotas = useRef<string[]>([]);
   const [remotas, setRemotas] = useState<PrestacaoContas[] | null>(null);
   const [erro, setErro] = useState("");
@@ -487,31 +507,39 @@ function CooperadoView({
   }, [ativas, prestacaoId]);
 
   const onFotos = async (files: FileList | null) => {
-    if (!files?.length) return;
+    if (!files?.length || lendoFotos.current || enviando) return;
+    const selecionadas = Array.from(files);
+    const vagas = LIMITE_FOTOS_PRESTACAO - preview.length;
+    lendoFotos.current = true;
+    setPreparandoFotos(true);
     setErro("");
     try {
-      const urls = await Promise.all(Array.from(files, (file) => compressFotoFile(file)));
-      if (urls.some((url) => url.length > 1_500_000)) {
-        throw new Error("Uma foto ficou grande demais. Tire outra foto ou escolha um arquivo menor.");
+      const lidas: string[] = [];
+      let falhas = 0;
+      for (const file of selecionadas.slice(0, vagas)) {
+        try {
+          const imagem = await compressFotoFile(file);
+          if (imagem.length > 1_500_000) throw new Error("Foto grande demais.");
+          lidas.push(imagem);
+        } catch {
+          falhas++;
+        }
       }
-      setPreview((prev) => [...prev, ...urls]);
-      setPreviewValores((prev) => [...prev, ...urls.map(() => "")]);
-    } catch (error) {
-      setErro(error instanceof Error ? error.message : "Não foi possível preparar as fotos.");
+      setPreview((prev) => [...prev, ...lidas]);
+      const avisos = [];
+      if (selecionadas.length > vagas) avisos.push("O limite é de 10 fotos por envio.");
+      if (falhas) avisos.push(`${falhas} foto(s) não puderam ser lidas. Use JPG, PNG ou uma captura de tela dessas fotos.`);
+      setErro(avisos.join(" "));
     } finally {
       if (cameraRef.current) cameraRef.current.value = "";
       if (galeriaRef.current) galeriaRef.current.value = "";
+      lendoFotos.current = false;
+      setPreparandoFotos(false);
     }
   };
 
   const enviarNotas = async () => {
-    if (!selecionada || !preview.length || !user) return;
-
-    const valores = preview.map((_, i) => parseFloat(previewValores[i]?.replace(",", ".") ?? ""));
-    if (valores.some((v) => !Number.isFinite(v) || v <= 0)) {
-      alert("Informe o valor (R$) de cada nota antes de enviar.");
-      return;
-    }
+    if (!selecionada || !preview.length || !user || lendoFotos.current || enviando) return;
 
     setEnviando(true);
     setErro("");
@@ -521,7 +549,7 @@ function CooperadoView({
         const response = await secureApiFetch(url, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ prestacaoId: selecionada.id, id, fotoDataUrl, valorNota: valores[i] }),
+          body: JSON.stringify({ prestacaoId: selecionada.id, id, fotoDataUrl }),
         });
         const result = await response.json().catch(() => null);
         if (!response.ok || result?.sessionUserId !== user.id) {
@@ -531,7 +559,6 @@ function CooperadoView({
       }
       idsNotas.current = [];
       setPreview([]);
-      setPreviewValores([]);
     } catch (error) {
       setErro(error instanceof Error ? error.message : "Não foi possível enviar as fotos.");
     } finally {
@@ -598,7 +625,7 @@ function CooperadoView({
 
           <Card title="Fotos das notas de despesa">
             <p className="text-sm text-gray-500 mb-4">
-              Tire fotos das notas e informe o valor de cada uma. O saldo a prestar diminui conforme você envia.
+              Adicione até 10 fotos por envio. O saldo diminui quando o responsável confere e lança cada valor.
             </p>
             <input
               ref={cameraRef}
@@ -617,13 +644,16 @@ function CooperadoView({
               onChange={(e) => void onFotos(e.target.files)}
             />
             <div className="mb-4 grid gap-2 sm:grid-cols-2">
-              <Button type="button" variant="secondary" disabled={enviando} onClick={() => cameraRef.current?.click()}>
+              <Button type="button" variant="secondary" disabled={enviando || preparandoFotos || preview.length >= LIMITE_FOTOS_PRESTACAO} onClick={() => cameraRef.current?.click()}>
                 <Camera size={18} /> Tirar foto
               </Button>
-              <Button type="button" variant="secondary" disabled={enviando} onClick={() => galeriaRef.current?.click()}>
+              <Button type="button" variant="secondary" disabled={enviando || preparandoFotos || preview.length >= LIMITE_FOTOS_PRESTACAO} onClick={() => galeriaRef.current?.click()}>
                 <Images size={18} /> Escolher da galeria
               </Button>
             </div>
+            <p role="status" className="mb-3 text-sm text-gray-600">
+              {preparandoFotos ? "Preparando fotos…" : `${preview.length} de ${LIMITE_FOTOS_PRESTACAO} fotos selecionadas`}
+            </p>
 
             {preview.length > 0 && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-4">
@@ -631,22 +661,12 @@ function CooperadoView({
                   <div key={i} className="rounded-lg border p-2 space-y-2">
                     {/* eslint-disable-next-line @next/next/no-img-element */}
                     <img src={url} alt="" className="w-full aspect-square object-cover rounded-lg" />
-                    <FormField label="Valor da nota (R$)" required>
-                      <Input
-                        type="number"
-                        step="0.01"
-                        min={0}
-                        placeholder="0,00"
-                        value={previewValores[i] ?? ""}
-                        onChange={(e) =>
-                          setPreviewValores((prev) => {
-                            const next = [...prev];
-                            next[i] = e.target.value;
-                            return next;
-                          })
-                        }
-                      />
-                    </FormField>
+                    <Button type="button" variant="secondary" size="sm" disabled={enviando || preparandoFotos} onClick={() => {
+                      idsNotas.current.splice(i, 1);
+                      setPreview((prev) => prev.filter((_, index) => index !== i));
+                    }}>
+                      Remover foto {i + 1}
+                    </Button>
                   </div>
                 ))}
               </div>
@@ -660,11 +680,7 @@ function CooperadoView({
 
             <Button
               className="w-full"
-              disabled={
-                !preview.length ||
-                enviando ||
-                preview.some((_, i) => !(parseFloat(previewValores[i]?.replace(",", ".") ?? "") > 0))
-              }
+              disabled={!preview.length || enviando || preparandoFotos}
               onClick={() => void enviarNotas()}
             >
               <Send size={16} /> {enviando ? "Enviando…" : "Enviar notas para conferência"}
@@ -705,7 +721,7 @@ export default function PrestacaoContasPage() {
   }, [user, router]);
 
   useEffect(() => {
-    if (!user || !isCooperado || !coopId) return;
+    if (!user || !coopId) return;
     let active = true;
     void (async () => {
       const digits = cnpj || await resolveCooperativaCnpj(getData(), coopId, user);
