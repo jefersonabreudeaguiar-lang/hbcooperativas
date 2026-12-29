@@ -473,12 +473,17 @@ export function buildLivroCaixaPacoteContabil(
       .filter((l) => l.origem === "desconto_ficha" && /hb|crédito|credito/i.test(l.historico))
       .reduce((s, l) => s + l.valor, 0)
   );
+  const descontoAvulsoRetido = round2(lancamentos
+    .filter((linha) => linha.tipo === "credito" && linha.origem === "desconto_ficha" &&
+      /^pg_desc_.+_\d+_manual$/.test(linha.origemId ?? ""))
+    .reduce((total, linha) => total + linha.valor, 0));
   const retencoesCsv = sheetCsv(
     ["Tipo", "Valor período (R$)", "Destino contábil sugerido"],
     [
       ["Taxa cooperativa 5%", taxaMes.toFixed(2), "Receita operacional / taxa de gestão"],
       ["Mensalidade retida na ficha", mensMes.toFixed(2), "Receita de serviços associados"],
       ["HB retido na ficha (mercado)", hbRetido.toFixed(2), "Passivo / compensação HB"],
+      ["Desconto avulso retido na ficha", descontoAvulsoRetido.toFixed(2), "Crédito retido pela cooperativa"],
     ]
   );
 

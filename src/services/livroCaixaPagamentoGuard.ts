@@ -7,6 +7,30 @@ export type OperacionalLivroCaixaSlice = {
   livroCaixaExcluidos?: LivroCaixaExcluidoRef[];
 };
 
+export function preservarLancamentosManuaisLivroCaixa<T extends OperacionalLivroCaixaSlice>(
+  existente: OperacionalLivroCaixaSlice,
+  recebido: T
+): T {
+  const exclusoes = new Map<string, LivroCaixaExcluidoRef>();
+  for (const item of [...(existente.livroCaixaExcluidos ?? []), ...(recebido.livroCaixaExcluidos ?? [])]) {
+    const anterior = exclusoes.get(item.id);
+    if (!anterior || item.excluidoEm > anterior.excluidoEm) exclusoes.set(item.id, item);
+  }
+
+  const lancamentos = new Map((recebido.livroCaixa ?? []).map((item) => [item.id, item]));
+  for (const item of existente.livroCaixa ?? []) {
+    if (!isLancamentoManualEditavel(item)) continue;
+    const recebido = lancamentos.get(item.id);
+    if (!recebido || (Date.parse(item.updatedAt || item.createdAt) || 0) >=
+        (Date.parse(recebido.updatedAt || recebido.createdAt) || 0)) lancamentos.set(item.id, item);
+  }
+  return {
+    ...recebido,
+    livroCaixa: [...lancamentos.values()].filter((item) => !exclusoes.has(item.id)),
+    livroCaixaExcluidos: [...exclusoes.values()],
+  };
+}
+
 export type PreservarLivroCaixaPixResult<T extends OperacionalLivroCaixaSlice> = {
   payload: T;
   restauradas: string[];

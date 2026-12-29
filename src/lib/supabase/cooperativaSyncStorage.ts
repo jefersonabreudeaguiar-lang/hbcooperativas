@@ -7,7 +7,7 @@ import {
   aplicarPreservacaoFichasReferenciadasPorPagamentosNoOperacional,
   idsDuplicadosInconsistentesFichaCorrida,
 } from "@/services/fichaCorridaPagamentoGuard";
-import { aplicarPreservacaoLivroCaixaPagamentosConfirmadosNoOperacional } from "@/services/livroCaixaPagamentoGuard";
+import { aplicarPreservacaoLivroCaixaPagamentosConfirmadosNoOperacional, preservarLancamentosManuaisLivroCaixa } from "@/services/livroCaixaPagamentoGuard";
 import type {
   Instituicao,
   ProdutoInstituicao,
@@ -274,6 +274,16 @@ export async function uploadOperacionalSync(
       cashbackProjetadoApos: existing.cashbackProjetadoApos,
       valoresAvulsosReceber: [...avulsos.values()],
     };
+  }
+  if (!toUpload.fullReset) {
+    // Outras operações podem ter publicado enquanto este snapshot era validado.
+    const caixaAtual = options?.existingOperacional === undefined
+      ? existing
+      : await fetchOperacionalSync(supabase, cnpj);
+    if (caixaAtual) {
+      toUpload = preservarLancamentosManuaisLivroCaixa(caixaAtual, toUpload);
+      toUpload = aplicarPreservacaoLivroCaixaPagamentosConfirmadosNoOperacional(caixaAtual, toUpload).payload;
+    }
   }
   const uploaded = await uploadJson(supabase, cnpj, "operacional.json", toUpload);
   if (!uploaded.ok) return uploaded;

@@ -1,6 +1,6 @@
 import type { AppData } from "@/types";
 import type { OperacionalSyncPayload } from "@/lib/supabase/cooperativaSyncStorage";
-import { aplicarPreservacaoLivroCaixaPagamentosConfirmadosNoOperacional } from "@/services/livroCaixaPagamentoGuard";
+import { aplicarPreservacaoLivroCaixaPagamentosConfirmadosNoOperacional, preservarLancamentosManuaisLivroCaixa } from "@/services/livroCaixaPagamentoGuard";
 import { mergeLivroCaixaControleAnualFromCloud } from "@/services/livroCaixaService";
 import { mergeLivroCaixaOrigensCadastroFromCloud } from "@/lib/livro-caixa/livroCaixaOrigemPastas";
 import { isLancamentoManualEditavel } from "@/lib/livro-caixa/lancamentoManual";
@@ -16,12 +16,8 @@ export function prepararLivroCaixaSync(cloud: OperacionalSyncPayload, local: App
     updatedAt: new Date().toISOString(),
     fullReset: false,
     wipeNotas: false,
-    livroCaixa: [...new Map([
-      ...(cloud.livroCaixa ?? []),
-      ...(local.livroCaixa ?? []).filter((l) => l.cooperativaId === coopId && isLancamentoManualEditavel(l)),
-    ].map((l) => [l.id, l])).values()],
+    livroCaixa: (local.livroCaixa ?? []).filter((l) => l.cooperativaId === coopId && isLancamentoManualEditavel(l)),
     livroCaixaExcluidos: [
-      ...(cloud.livroCaixaExcluidos ?? []),
       ...(local.livroCaixaExcluidos ?? []).filter((l) => l.cooperativaId === coopId),
     ],
     livroCaixaControleAnual: controle ? [controle] : cloud.livroCaixaControleAnual,
@@ -30,5 +26,11 @@ export function prepararLivroCaixaSync(cloud: OperacionalSyncPayload, local: App
       cloud.livroCaixaOrigensCadastro ?? [],
     ),
   };
-  return aplicarPreservacaoLivroCaixaPagamentosConfirmadosNoOperacional(cloud, payload).payload;
+  const combinado = preservarLancamentosManuaisLivroCaixa(cloud, payload);
+  const ids = new Set(combinado.livroCaixaExcluidos?.map((item) => item.id));
+  combinado.livroCaixa = [
+    ...(cloud.livroCaixa ?? []).filter((item) => !isLancamentoManualEditavel(item) && !ids.has(item.id)),
+    ...(combinado.livroCaixa ?? []),
+  ];
+  return aplicarPreservacaoLivroCaixaPagamentosConfirmadosNoOperacional(cloud, combinado).payload;
 }
