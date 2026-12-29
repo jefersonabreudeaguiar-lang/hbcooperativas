@@ -8,6 +8,20 @@ export type OperacionalLivroCaixaSlice = {
   livroCaixaControleAnual?: LivroCaixaControleAnual[];
 };
 
+export function aplicarSequenciasConfirmadasLivroCaixa(
+  lancamentos: LivroCaixaLancamento[],
+  confirmados: readonly LivroCaixaLancamento[],
+): LivroCaixaLancamento[] {
+  const porId = new Map(confirmados.filter((linha) => linha.anoSequencia && linha.numeroSequencia)
+    .map((linha) => [linha.id, linha]));
+  return lancamentos.map((linha) => {
+    const confirmado = porId.get(linha.id);
+    if (!confirmado || (linha.anoSequencia === confirmado.anoSequencia &&
+        linha.numeroSequencia === confirmado.numeroSequencia)) return linha;
+    return { ...linha, anoSequencia: confirmado.anoSequencia, numeroSequencia: confirmado.numeroSequencia };
+  });
+}
+
 export function preservarLancamentosManuaisLivroCaixa<T extends OperacionalLivroCaixaSlice>(
   existente: OperacionalLivroCaixaSlice,
   recebido: T
@@ -27,7 +41,10 @@ export function preservarLancamentosManuaisLivroCaixa<T extends OperacionalLivro
   }
   return {
     ...recebido,
-    livroCaixa: [...lancamentos.values()].filter((item) => !exclusoes.has(item.id)),
+    livroCaixa: aplicarSequenciasConfirmadasLivroCaixa(
+      [...lancamentos.values()].filter((item) => !exclusoes.has(item.id)),
+      existente.livroCaixa ?? [],
+    ),
     livroCaixaExcluidos: [...exclusoes.values()],
   };
 }

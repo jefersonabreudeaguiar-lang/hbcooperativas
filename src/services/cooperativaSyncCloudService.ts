@@ -29,7 +29,7 @@ import { sincronizarMensalidadeCooperativa, mensalidadeVisivelNoDispositivo, nor
 import { aplicarPrestacoesContasExcluidas, preservarExclusoesDeNotas } from "@/services/prestacaoContasService";
 import { mergeLivroCaixaControleAnualFromCloud } from "@/services/livroCaixaService";
 import { mergeLivroCaixaOrigensCadastroFromCloud } from "@/lib/livro-caixa/livroCaixaOrigemPastas";
-import { preservarLivroCaixaDePagamentosConfirmados } from "@/services/livroCaixaPagamentoGuard";
+import { aplicarSequenciasConfirmadasLivroCaixa, preservarLivroCaixaDePagamentosConfirmados } from "@/services/livroCaixaPagamentoGuard";
 import { posProcessarFinanceiroLocal } from "@/services/operacionalLocalPostProcess";
 import { isConferenciaOperacionalPushScopeActive } from "@/services/conferenciaOperacionalPushScope";
 import type { SyncTier } from "@/lib/performance/syncTier";
@@ -462,7 +462,10 @@ function mergeLivroCaixaFromCloud(
     for (const item of localFiltered) map.set(item.id, item);
     return [...map.values()];
   })();
-  const merged = mergeOperacionalArrayFromCloud(localComLastro, cloudFiltered, cloudSyncTime);
+  const merged = aplicarSequenciasConfirmadasLivroCaixa(
+    mergeOperacionalArrayFromCloud(localComLastro, cloudFiltered, cloudSyncTime),
+    cloudFiltered,
+  );
   return preservarLivroCaixaDePagamentosConfirmados(
     { livroCaixa: localComLastro, pagamentosCooperado },
     { livroCaixa: merged, pagamentosCooperado }
@@ -940,7 +943,6 @@ export function mergeContratosIntoData(data: AppData, cloud: ContratosSyncPayloa
           (i) => i.cooperativaId !== coopId || instIdsValidos.has(i.id)
         )
       : alinhado.instituicoes;
-
 
   const filterCoop = <T extends { cooperativaId?: string }>(items: T[]) =>
     items.filter((i) => i.cooperativaId !== coopId);

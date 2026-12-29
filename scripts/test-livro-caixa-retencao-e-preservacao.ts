@@ -1,11 +1,19 @@
 import assert from "node:assert/strict";
 import { emptyInitialData } from "../src/mock/data";
-import { preservarLancamentosManuaisLivroCaixa } from "../src/services/livroCaixaPagamentoGuard";
+import { aplicarSequenciasConfirmadasLivroCaixa, preservarLancamentosManuaisLivroCaixa } from "../src/services/livroCaixaPagamentoGuard";
 import { criarLancamentoManual, lancarPagamentoCooperadoNoCaixa } from "../src/services/livroCaixaService";
 import type { PagamentoCooperadoRegistro } from "../src/types";
 
 const coop = "qa";
 const local = criarLancamentoManual(emptyInitialData, coop, "credito", 35, "Crédito fictício", { id: "qa-manual" });
+const provisoria = local.livroCaixa![0];
+const confirmada = { ...provisoria, numeroSequencia: 37 };
+const atualizada = aplicarSequenciasConfirmadasLivroCaixa(
+  [{ ...provisoria, historico: "Histórico editado localmente" }],
+  [confirmada],
+);
+assert.equal(atualizada[0].numeroSequencia, 37);
+assert.equal(atualizada[0].historico, "Histórico editado localmente");
 const antigo = { livroCaixa: [] };
 const salvo = preservarLancamentosManuaisLivroCaixa(local, antigo);
 assert.equal(salvo.livroCaixa?.[0]?.valor, 35);
