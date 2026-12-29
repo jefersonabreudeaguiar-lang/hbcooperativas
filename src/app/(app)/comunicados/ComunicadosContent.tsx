@@ -13,6 +13,7 @@ import { Card } from "@/components/ui/Card";
 import { AlertBanner } from "@/components/ui/AlertBanner";
 import { updateData, generateId, addAuditEntry, getData } from "@/services/dataStore";
 import { resolveCooperativaCnpj } from "@/services/notaPedidoCloudService";
+import { secureApiFetch } from "@/lib/security/clientSession";
 import { pushOperacionalToCloud, clearOperacionalPushFingerprint } from "@/services/cooperativaSyncCloudService";
 import { stashComunicadoAudioPending, clearComunicadoAudioPending } from "@/lib/comunicado/comunicadoAudioPending";
 import { ensureComunicadosAudioUploaded } from "@/services/comunicadoAudioSync";
@@ -261,8 +262,8 @@ export default function ComunicadosPage() {
     }
   };
 
-  const handlePublicar = async () => {
-    if (!user || !coopId) return;
+  const handlePublicar = async (avisoId?: string) => {
+    if (!user || !coopId || publicando) return;
     const pendenciaEnviada = getData().comunicadosPublicacaoPendente?.[coopId];
     setPublicando(true);
     setMsgPublicacao("");
@@ -273,20 +274,34 @@ export default function ComunicadosPage() {
         return;
       }
       await ensureComunicadosAudioUploaded(cnpj, coopId);
-      const agora = new Date().toISOString();
-      const ids = new Set(pendenciaEnviada?.ids ?? []);
+      const ids = new Set(avisoId ? [avisoId] : pendenciaEnviada?.ids ?? []);
       if (ids.size) {
+        const avisos = getData().comunicados.filter((c) => c.cooperativaId === coopId && ids.has(c.id));
+        if (avisos.length !== ids.size) throw new Error("Atualize a lista antes de publicar.");
+        const response = await secureApiFetch("/api/cooperativa-sync", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ cnpj, section: "publicar-comunicados", payload: { comunicados: avisos } }),
+        });
+        const result = await response.json().catch(() => null);
+        if (!response.ok || !Array.isArray(result?.comunicados) || result.comunicados.length !== avisos.length) {
+          throw new Error(result?.error ?? "A nuvem não confirmou o envio dos avisos.");
+        }
+        const publicados = new Map<string, Comunicado>(result.comunicados.map((c: Comunicado) => [c.id, c]));
         updateData((d) => ({
           ...d,
           comunicados: d.comunicados.map((c) => {
-            if (!ids.has(c.id)) return c;
-            return { ...c, updatedAt: agora, muralPublicadoEm: c.recorrente ? undefined : agora };
+            const enviado = avisos.find((aviso) => aviso.id === c.id);
+            return enviado && enviado.updatedAt === c.updatedAt ? publicados.get(c.id) ?? c : c;
           }),
         }));
+      } else {
+        await pushOperacionalToCloud(cnpj, getData(), coopId, { authoritative: true, forceOperacionalPush: true, throwOnError: true });
       }
       const d = getData();
-      await pushOperacionalToCloud(cnpj, d, coopId, { authoritative: true, forceOperacionalPush: true, throwOnError: true });
-      updateData((atual) => confirmarPublicacaoPendente(atual, coopId, pendenciaEnviada?.token));
+      if (!avisoId || (pendenciaEnviada?.ids.length === 1 && pendenciaEnviada.ids[0] === avisoId)) {
+        updateData((atual) => confirmarPublicacaoPendente(atual, coopId, pendenciaEnviada?.token));
+      }
       setMsgPublicacao(
         d.comunicados.some((c) => c.somenteDiretoria && c.ativo !== false)
           ? "Avisos enviados! Recados da diretoria só aparecem para cooperados marcados como membro da diretoria."
@@ -433,6 +448,9 @@ export default function ComunicadosPage() {
             actions={
               canManage && !c.virtual ? (
                 <div className="flex gap-1 shrink-0">
+                  <button type="button" disabled={publicando} onClick={() => void handlePublicar(c.id)} className="p-2 rounded-lg hover:bg-gray-100 text-gray-600 disabled:opacity-50" title="Enviar este aviso aos cooperados">
+                    <Send size={16} />
+                  </button>
                   <button type="button" onClick={() => openEdit(c)} className="p-2 rounded-lg hover:bg-gray-100 text-gray-600" title="Editar">
                     <Pencil size={16} />
                   </button>

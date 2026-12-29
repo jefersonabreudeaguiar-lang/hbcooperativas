@@ -34,7 +34,7 @@ import { idsDuplicadosInconsistentesFichaCorrida } from "@/services/fichaCorrida
 import { markHbStaleBeforeOperacionalUpload } from "@/modules/hb-credit/engine/operationalAuthoritativeCreditBaseChange";
 import { fetchCooperadosFromStorage } from "@/lib/supabase/cooperadosStorage";
 import { atualizarNotaPrestacao, conferirNotaPrestacao, criarPrestacaoContas, excluirFotoPendentePrestacao, TIPO_REPASSE_LABELS } from "@/services/prestacaoContasService";
-import type { AppData, PrestacaoContas } from "@/types";
+import type { AppData, Comunicado, PrestacaoContas } from "@/types";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -123,6 +123,46 @@ async function writeSync(request: Request) {
   }
 
   const section = String(body.section);
+  if (section === "publicar-comunicados") {
+    const session = guard.session;
+    if (!session || !canSessionPerform(session, "comunicados", "create")) {
+      return NextResponse.json({ error: "Sem permissão para publicar avisos." }, { status: 403 });
+    }
+    const avisos = body.payload.comunicados as Comunicado[] | undefined;
+    if (!Array.isArray(avisos) || !avisos.length || avisos.length > 100 || avisos.some((aviso) =>
+      !aviso || typeof aviso.id !== "string" || !/^cm_[\w-]+$/.test(aviso.id) ||
+      typeof aviso.titulo !== "string" || !aviso.titulo.trim() || typeof aviso.descricao !== "string" ||
+      Boolean(aviso.audioDataUrl) ||
+      (aviso.audioStoragePath && aviso.audioStoragePath !== `${cnpj}/comunicados/${aviso.id}.webm`))) {
+      return NextResponse.json({ error: "Confira os avisos e os anexos antes de publicar." }, { status: 400 });
+    }
+    const [op, cooperativa] = await Promise.all([
+      fetchOperacionalSync(supabase, cnpj),
+      supabase.from("cooperativas").select("id").eq("cnpj", cnpj).maybeSingle(),
+    ]);
+    if (!op || op.fullReset || !cooperativa.data?.id) {
+      return NextResponse.json({ error: "Dados da cooperativa indisponíveis no momento." }, { status: 409 });
+    }
+    const excluidos = new Set((op.comunicadosExcluidos ?? []).map((aviso) => aviso.id));
+    if (avisos.some((aviso) => excluidos.has(aviso.id))) {
+      return NextResponse.json({ error: "Um dos avisos foi excluído. Atualize a tela antes de publicar." }, { status: 409 });
+    }
+    const agora = new Date().toISOString();
+    const cooperativaId = String(cooperativa.data.id);
+    const publicados = avisos.map((aviso) => ({
+      ...aviso,
+      cooperativaId,
+      updatedAt: agora,
+      muralPublicadoEm: aviso.recorrente ? undefined : agora,
+    }));
+    const porId = new Map((op.comunicados ?? []).map((aviso) => [aviso.id, aviso]));
+    for (const aviso of publicados) porId.set(aviso.id, aviso);
+    const gravado = await uploadOperacionalSync(supabase, cnpj, {
+      ...op, comunicados: [...porId.values()], updatedAt: agora,
+    }, { existingOperacional: op });
+    if (!gravado.ok) return NextResponse.json({ error: "Não foi possível gravar os avisos." }, { status: 503 });
+    return NextResponse.json({ comunicados: publicados });
+  }
   if (section === "excluir-foto-prestacao") {
     const session = guard.session;
     if (!session || !canSessionPerform(session, "prestacao_contas", "delete")) {

@@ -248,6 +248,16 @@ export async function uploadOperacionalSync(
   if (toUpload.fullReset) {
     toUpload = { ...toUpload, cashbackProjetadoApos: toUpload.updatedAt };
   } else if (existing) {
+    const comunicadosExcluidos = new Map(
+      [...(existing.comunicadosExcluidos ?? []), ...(toUpload.comunicadosExcluidos ?? [])]
+        .map((aviso) => [aviso.id, aviso]),
+    );
+    const comunicados = new Map((toUpload.comunicados ?? []).map((aviso) => [aviso.id, aviso]));
+    for (const aviso of existing.comunicados ?? []) {
+      if (!aviso.id.startsWith("cm_") || !aviso.updatedAt) continue;
+      const recebido = comunicados.get(aviso.id);
+      if (!recebido || (recebido.updatedAt ?? "") < aviso.updatedAt) comunicados.set(aviso.id, aviso);
+    }
     const prestacoesAnteriores = new Map((existing.prestacoesContas ?? []).map((prestacao) => [prestacao.id, prestacao]));
     const avulsos = new Map((toUpload.valoresAvulsosReceber ?? []).map((valor) => [valor.id, valor]));
     for (const anterior of existing.valoresAvulsosReceber ?? []) {
@@ -257,6 +267,8 @@ export async function uploadOperacionalSync(
     }
     toUpload = {
       ...toUpload,
+      comunicados: [...comunicados.values()].filter((aviso) => !comunicadosExcluidos.has(aviso.id)),
+      comunicadosExcluidos: [...comunicadosExcluidos.values()],
       prestacoesContas: toUpload.prestacoesContas?.map((prestacao) =>
         preservarExclusoesDeNotas(prestacao, prestacoesAnteriores.get(prestacao.id))),
       cashbackProjetadoApos: existing.cashbackProjetadoApos,
