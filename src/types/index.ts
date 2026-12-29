@@ -644,6 +644,7 @@ export interface Comunicado {
   muralPublicadoEm?: string;
   gruposEspecificos?: UserRole[];
   createdAt: string;
+  updatedAt?: string;
 }
 
 /** IDs de comunicados removidos pelo responsável (sincroniza sumiço no cooperado). */

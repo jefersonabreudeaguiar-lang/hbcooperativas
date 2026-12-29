@@ -98,6 +98,7 @@ import { useHbV2InicioValorReceberCard } from "@/hooks/useHbV2InicioValorReceber
 import { AvisosInicioSection } from "@/components/comunicado/AvisosInicioSection";
 import { PrestacaoContasDashboardBanner } from "@/components/prestacao/PrestacaoContasDashboardBanner";
 import { getComunicadosCooperado } from "@/services/comunicadoService";
+import { useAvisosCooperado } from "@/hooks/useAvisosCooperado";
 import { prestacaoExigeAtencaoCooperado, prestacoesAtivasCooperado } from "@/services/prestacaoContasService";
 import { secureApiFetch } from "@/lib/security/clientSession";
 import type { PrestacaoContas } from "@/types";
@@ -238,6 +239,7 @@ function CooperadoMuralInicio() {
   const tabActive = useCooperadoTabPanelActive("/dashboard");
   const titularId = user?.cooperadoId ?? cooperadoId;
   const userId = user?.id;
+  const avisosNuvem = useAvisosCooperado(userId, tabActive && Boolean(titularId));
   const [prestacoesNuvem, setPrestacoesNuvem] = useState<{
     sessionUserId: string;
     prestacoes: PrestacaoContas[];
@@ -286,7 +288,8 @@ function CooperadoMuralInicio() {
     [coopId, cooperadoId, titularId]
   );
 
-  const avisos = mural?.avisos.length ?? 0;
+  const avisosMural = avisosNuvem ?? mural?.avisos ?? [];
+  const avisos = avisosMural.length;
   const prestacoes = prestacoesNuvem && prestacoesNuvem.sessionUserId === userId
     ? prestacoesNuvem.prestacoes : mural?.prestacoes ?? [];
   const pendencias = prestacoes.length;
@@ -311,7 +314,7 @@ function CooperadoMuralInicio() {
           )}
         </Link>
       </nav>
-      {mural && <AvisosInicioSection comunicados={mural.avisos} hideWhenEmpty />}
+      <AvisosInicioSection comunicados={avisosMural} hideWhenEmpty />
       {prestacoes.map((prestacao) => <PrestacaoContasDashboardBanner key={prestacao.id} prestacao={prestacao} />)}
     </section>
   );

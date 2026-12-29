@@ -490,11 +490,11 @@ function mergeComunicadosFromCloud(
       map.set(local.id, local);
       continue;
     }
-    if (local.ativo === false) {
+    if (!local.updatedAt && !cloud.updatedAt && local.ativo === false) {
       map.set(local.id, local);
       continue;
     }
-    if (cloud.ativo === false) {
+    if (!local.updatedAt && !cloud.updatedAt && cloud.ativo === false) {
       map.set(local.id, cloud);
       continue;
     }

@@ -3,6 +3,8 @@
 import { useState, useMemo, useCallback } from "react";
 import { Plus, Repeat, Pause, Play, Trash2, RefreshCw, Send, Pencil } from "lucide-react";
 import { useAppData } from "@/hooks/useAppData";
+import { useAvisosCooperado } from "@/hooks/useAvisosCooperado";
+import { useCooperadoTabPanelActive } from "@/hooks/useCooperadoTabPanelActive";
 import { usePermissions } from "@/hooks/usePermissions";
 import { getUserCooperativaId } from "@/utils/cooperativa";
 import { PageHeader, Modal } from "@/components/ui/Table";
@@ -61,6 +63,8 @@ function formularioPreenchido(form: Partial<Comunicado>): boolean {
 export default function ComunicadosPage() {
   const data = useAppData();
   const { check, user, isCooperado, cooperadoId } = usePermissions();
+  const tabActive = useCooperadoTabPanelActive("/comunicados");
+  const avisosNuvem = useAvisosCooperado(user?.id, isCooperado && tabActive);
   const coopId = user && data ? getUserCooperativaId(user, data) : undefined;
   const [categoriaFilter, setCategoriaFilter] = useState("");
   const [modalOpen, setModalOpen] = useState(false);
@@ -80,8 +84,9 @@ export default function ComunicadosPage() {
     const base = isCooperado
       ? getComunicadosCooperado(data, coopId, cooperadoId ?? user?.cooperadoId)
       : getComunicadosParaExibicao(data, coopId, { incluirInativos: check("comunicados", "create") });
-    return base.filter((c) => !categoriaFilter || c.categoria === categoriaFilter);
-  }, [data, coopId, categoriaFilter, check, isCooperado, cooperadoId, user?.cooperadoId]);
+    const avisos = avisosNuvem ? [...avisosNuvem, ...base.filter((c) => c.virtual)] : base;
+    return avisos.filter((c) => !categoriaFilter || c.categoria === categoriaFilter);
+  }, [data, coopId, categoriaFilter, check, isCooperado, cooperadoId, user?.cooperadoId, avisosNuvem]);
 
   const templatesRecorrentes = useMemo(() => {
     if (!data || !coopId) return [];
@@ -134,6 +139,7 @@ export default function ComunicadosPage() {
             x.id === editingId
               ? {
                   ...x,
+                  updatedAt: new Date().toISOString(),
                   assunto,
                   titulo: assunto,
                   descricao: form.descricao?.trim() ?? "",
@@ -210,7 +216,7 @@ export default function ComunicadosPage() {
     updateData((d) => ({
       ...d,
       comunicados: d.comunicados.map((x) =>
-        x.id === c.id ? { ...x, ativo: x.ativo === false ? true : false } : x
+        x.id === c.id ? { ...x, ativo: x.ativo === false, updatedAt: new Date().toISOString() } : x
       ),
     }));
     marcarPendente(c.id);
@@ -273,13 +279,13 @@ export default function ComunicadosPage() {
         updateData((d) => ({
           ...d,
           comunicados: d.comunicados.map((c) => {
-            if (!ids.has(c.id) || c.recorrente) return c;
-            return { ...c, muralPublicadoEm: agora };
+            if (!ids.has(c.id)) return c;
+            return { ...c, updatedAt: agora, muralPublicadoEm: c.recorrente ? undefined : agora };
           }),
         }));
       }
       const d = getData();
-      await pushOperacionalToCloud(cnpj, d, coopId, { authoritative: true, throwOnError: true });
+      await pushOperacionalToCloud(cnpj, d, coopId, { authoritative: true, forceOperacionalPush: true, throwOnError: true });
       updateData((atual) => confirmarPublicacaoPendente(atual, coopId, pendenciaEnviada?.token));
       setMsgPublicacao(
         d.comunicados.some((c) => c.somenteDiretoria && c.ativo !== false)
