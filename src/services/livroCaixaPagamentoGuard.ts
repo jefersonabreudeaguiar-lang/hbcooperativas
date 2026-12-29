@@ -1,10 +1,11 @@
-import type { LivroCaixaExcluidoRef, LivroCaixaLancamento, PagamentoCooperadoRegistro } from "@/types";
+import type { LivroCaixaControleAnual, LivroCaixaExcluidoRef, LivroCaixaLancamento, PagamentoCooperadoRegistro } from "@/types";
 import { pagamentoIdFromOrigemId, isLancamentoManualEditavel } from "@/services/livroCaixaService";
 
 export type OperacionalLivroCaixaSlice = {
   pagamentosCooperado?: PagamentoCooperadoRegistro[];
   livroCaixa?: LivroCaixaLancamento[];
   livroCaixaExcluidos?: LivroCaixaExcluidoRef[];
+  livroCaixaControleAnual?: LivroCaixaControleAnual[];
 };
 
 export function preservarLancamentosManuaisLivroCaixa<T extends OperacionalLivroCaixaSlice>(
@@ -28,6 +29,45 @@ export function preservarLancamentosManuaisLivroCaixa<T extends OperacionalLivro
     ...recebido,
     livroCaixa: [...lancamentos.values()].filter((item) => !exclusoes.has(item.id)),
     livroCaixaExcluidos: [...exclusoes.values()],
+  };
+}
+
+/** Ajusta somente novas linhas manuais cuja sequência já foi usada na nuvem. */
+export function resolverSequenciasManuaisConcorrentes<T extends OperacionalLivroCaixaSlice>(
+  existente: OperacionalLivroCaixaSlice,
+  recebido: T
+): T {
+  const idsPersistidos = new Set(existente.livroCaixa?.map((linha) => linha.id));
+  const usados = new Map<string, Set<number>>();
+  const maximos = new Map<string, number>();
+  const chave = (linha: LivroCaixaLancamento) => linha.cooperativaId + ":" + linha.anoSequencia;
+  const reservar = (linha: LivroCaixaLancamento, numero: number) => {
+    const grupo = chave(linha);
+    const numeros = usados.get(grupo) ?? new Set<number>();
+    numeros.add(numero);
+    usados.set(grupo, numeros);
+    maximos.set(grupo, Math.max(maximos.get(grupo) ?? 0, numero));
+  };
+  const novosManuais = (linha: LivroCaixaLancamento) =>
+    !idsPersistidos.has(linha.id) && isLancamentoManualEditavel(linha);
+  for (const linha of [...(existente.livroCaixa ?? []), ...(recebido.livroCaixa ?? []).filter((l) => !novosManuais(l))]) {
+    if (linha.anoSequencia && linha.numeroSequencia) reservar(linha, linha.numeroSequencia);
+  }
+  const linhas = recebido.livroCaixa?.map((linha) => {
+    const numero = linha.numeroSequencia;
+    if (!novosManuais(linha) || !linha.anoSequencia || !numero) return linha;
+    const grupo = chave(linha);
+    const novo = usados.get(grupo)?.has(numero) ? (maximos.get(grupo) ?? 0) + 1 : numero;
+    reservar(linha, novo);
+    return novo === numero ? linha : { ...linha, numeroSequencia: novo };
+  });
+  return {
+    ...recebido,
+    livroCaixa: linhas,
+    livroCaixaControleAnual: recebido.livroCaixaControleAnual?.map((controle) => {
+      const proximo = (maximos.get(controle.cooperativaId + ":" + controle.anoLivro) ?? 0) + 1;
+      return proximo > controle.proximoSequencia ? { ...controle, proximoSequencia: proximo } : controle;
+    }),
   };
 }
 

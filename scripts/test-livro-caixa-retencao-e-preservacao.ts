@@ -62,6 +62,22 @@ async function verificarPersistenciaHomologacao() {
     const reaberto = await fetchOperacionalSync(sb, cnpj);
     assert.equal(reaberto?.livroCaixa?.length, 0);
     assert.equal(reaberto?.livroCaixaExcluidos?.length, 1);
+    const quitado = { ...base, pagamentosCooperado: [pagamento], livroCaixa: reprocessado.livroCaixa };
+    assert.equal((await uploadOperacionalSync(sb, cnpj, quitado)).ok, true);
+    const depoisDoPagamento = await fetchOperacionalSync(sb, cnpj);
+    const retencoes = depoisDoPagamento?.livroCaixa?.filter((linha) => linha.origem === "desconto_ficha");
+    assert.deepEqual(retencoes?.map((linha) => [linha.tipo, linha.valor]), [["credito", 15]]);
+    assert.equal(depoisDoPagamento?.pagamentosCooperado?.[0]?.valorLiquido, 85);
+    console.log("PASS: pagamento fictício de R$ 85 e crédito retido de R$ 15 persistiram na homologação.");
+    const sessaoA = criarLancamentoManual(emptyInitialData, coop, "credito", 11, "QA aparelho A", { id: "qa-a" });
+    const sessaoB = criarLancamentoManual(emptyInitialData, coop, "debito", 22, "QA aparelho B", { id: "qa-b" });
+    const resultados = await Promise.all([sessaoA, sessaoB].map((sessao) =>
+      uploadOperacionalSync(sb, cnpj, { ...base, livroCaixa: sessao.livroCaixa }, { existingOperacional: reaberto })));
+    assert(resultados.every((resultado) => resultado.ok), "As duas gravações precisam ser confirmadas");
+    const depois = await fetchOperacionalSync(sb, cnpj);
+    assert.deepEqual(depois?.livroCaixa?.filter((linha) => /^qa-[ab]$/.test(linha.id)).map((linha) => linha.id).sort(), ["qa-a", "qa-b"]);
+    const simultaneos = depois?.livroCaixa?.filter((linha) => /^qa-[ab]$/.test(linha.id)) ?? [];
+    assert.equal(new Set(simultaneos.map((linha) => linha.numeroSequencia)).size, 2);
     console.log("PASS: Supabase de homologação preservou a gravação e a exclusão após reenvio antigo.");
   } finally {
     assert.ifError((await bucket.remove([cnpj + "/operacional.json"])).error);

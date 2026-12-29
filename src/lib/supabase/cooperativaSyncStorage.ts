@@ -7,7 +7,7 @@ import {
   aplicarPreservacaoFichasReferenciadasPorPagamentosNoOperacional,
   idsDuplicadosInconsistentesFichaCorrida,
 } from "@/services/fichaCorridaPagamentoGuard";
-import { aplicarPreservacaoLivroCaixaPagamentosConfirmadosNoOperacional, preservarLancamentosManuaisLivroCaixa } from "@/services/livroCaixaPagamentoGuard";
+import { aplicarPreservacaoLivroCaixaPagamentosConfirmadosNoOperacional, preservarLancamentosManuaisLivroCaixa, resolverSequenciasManuaisConcorrentes } from "@/services/livroCaixaPagamentoGuard";
 import type {
   Instituicao,
   ProdutoInstituicao,
@@ -190,7 +190,7 @@ export async function fetchContratosSync(
 }
 
 export type UploadOperacionalSyncOptions = {
-  /** Evita segundo download quando o caller já leu operacional.json. */
+  /** Snapshot consultado pelo chamador antes da publicação. A gravação relê a nuvem sob bloqueio. */
   existingOperacional?: OperacionalSyncPayload | null;
   /** Uso interno / break-glass futuro — não usar no fluxo normal. */
   skipPagamentoConfirmadoProtection?: boolean;
@@ -208,16 +208,48 @@ export async function uploadOperacionalSync(
   payload: OperacionalSyncPayload,
   options?: UploadOperacionalSyncOptions
 ): Promise<UploadOperacionalSyncResult> {
+  const holder = crypto.randomUUID();
+  const lockArgs = { p_cnpj: cnpj, p_holder: holder };
+  const esperarAte = Date.now() + 15_000;
+  while (true) {
+    const { data: bloqueado, error } = await supabase.rpc("try_cooperativa_operacional_write_lock", lockArgs);
+    if (error) return { ok: false, error: "Não foi possível reservar a gravação na nuvem." };
+    if (bloqueado === true) break;
+    if (Date.now() >= esperarAte) {
+      return { ok: false, error: "Outra gravação está em andamento. Tente sincronizar novamente." };
+    }
+    await new Promise<void>((resolve) => setTimeout(resolve, 250 + Math.random() * 150));
+  }
+
+  try {
+    return await gravarOperacionalSync(supabase, cnpj, payload, options);
+  } finally {
+    try {
+      const { error } = await supabase.rpc("release_cooperativa_operacional_write_lock", lockArgs);
+      if (error) console.error("[cooperativa-sync/lock-release]", error.message);
+    } catch {
+      console.error("[cooperativa-sync/lock-release] Sem confirmação da liberação.");
+    }
+  }
+}
+
+async function gravarOperacionalSync(
+  supabase: SupabaseClient,
+  cnpj: string,
+  payload: OperacionalSyncPayload,
+  options?: UploadOperacionalSyncOptions
+): Promise<UploadOperacionalSyncResult> {
   if (idsDuplicadosInconsistentesFichaCorrida(payload.fichaCorrida).length) {
     return { ok: false, error: "Sincronização interrompida porque o mesmo ID identifica lançamentos diferentes." };
   }
   let toUpload = payload;
   let blockedDowngrades: PagamentoDowngradeBloqueado[] = [];
 
-  const existing =
-    options?.existingOperacional !== undefined
-      ? options.existingOperacional
-      : await fetchOperacionalSync(supabase, cnpj);
+  const existing = await fetchOperacionalSync(supabase, cnpj);
+  if ((existing?.operationalResetVersion ?? 0) > (payload.operationalResetVersion ?? 0) ||
+      (existing?.fullReset && !payload.fullReset)) {
+    return { ok: false, error: "A base foi restaurada durante a gravação. Atualize antes de tentar novamente." };
+  }
 
   if (!options?.skipPagamentoConfirmadoProtection) {
     const preserved = await aplicarPreservacaoPagamentosConfirmadosNoOperacionalComAudit(
@@ -275,15 +307,10 @@ export async function uploadOperacionalSync(
       valoresAvulsosReceber: [...avulsos.values()],
     };
   }
-  if (!toUpload.fullReset) {
-    // Outras operações podem ter publicado enquanto este snapshot era validado.
-    const caixaAtual = options?.existingOperacional === undefined
-      ? existing
-      : await fetchOperacionalSync(supabase, cnpj);
-    if (caixaAtual) {
-      toUpload = preservarLancamentosManuaisLivroCaixa(caixaAtual, toUpload);
-      toUpload = aplicarPreservacaoLivroCaixaPagamentosConfirmadosNoOperacional(caixaAtual, toUpload).payload;
-    }
+  if (existing && !toUpload.fullReset) {
+    toUpload = preservarLancamentosManuaisLivroCaixa(existing, toUpload);
+    toUpload = aplicarPreservacaoLivroCaixaPagamentosConfirmadosNoOperacional(existing, toUpload).payload;
+    toUpload = resolverSequenciasManuaisConcorrentes(existing, toUpload);
   }
   const uploaded = await uploadJson(supabase, cnpj, "operacional.json", toUpload);
   if (!uploaded.ok) return uploaded;
