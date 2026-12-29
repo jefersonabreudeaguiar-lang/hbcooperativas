@@ -1,3 +1,6 @@
+import { listarAnosFechados } from "@/lib/cooperado/server/anosFechados";
+import { projetarAnoAtivoCooperado } from "@/services/fechamentoAnual";
+import { getSupabaseAdmin } from "@/lib/supabase/admin";
 import type { AppData } from "@/types";
 import {
   buildCooperadoPwaEntregasResumosSnapshot,
@@ -53,7 +56,10 @@ export async function fetchJefersonRebuildEntregasFromCloud(
   });
   if (!built) return null;
 
-  const { data, cooperativaId } = built;
+  const supabase = getSupabaseAdmin();
+  if (!supabase) return null;
+  const { cooperativaId } = built;
+  const data = projetarAnoAtivoCooperado(built.data, await listarAnosFechados(supabase, cnpjDigits));
   const canon = resolverCooperadoIdCanonico(data, cooperadoId, cooperativaId);
   const snapshot = buildCooperadoPwaEntregasResumosSnapshot(data, canon, cooperativaId);
   const coopNome = data.cooperativas.find((c) => c.id === cooperativaId)?.nome ?? null;

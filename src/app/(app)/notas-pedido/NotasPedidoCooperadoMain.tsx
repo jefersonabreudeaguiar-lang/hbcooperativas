@@ -213,6 +213,8 @@ import {
   bicCentralListarResumosMensaisEntregas,
   bicCentralMesPrincipalQuantoVouReceber,
 } from "@/services/bicLeituraCentralCooperado";
+import { secureApiFetch as secureApiFetchAnos } from "@/lib/security/clientSession";
+import { pertenceAno } from "@/services/fechamentoAnual";
 import dynamic from "next/dynamic";
 import { useContaCoopDescontosRevision } from "@/hooks/useContaCoopDescontosRevision";
 import { loadCooperadoNotasSecondaryChunks } from "@/lib/performance/loadCooperadoNotasSecondaryChunks";
@@ -422,6 +424,28 @@ export default function NotasPedidoCooperadoMain() {
   const appDataUiOn = cooperadoPwaUiSubscribesAppData() && tabActive;
   const data = useCooperadoPanelAppData(appDataUiOn, ["notas", "shell", "financeiro", "operacional"]);
   const { check, user, isCooperado, isDiretoria, cooperadoId } = usePermissions();
+  const cnpjFechamento = isCooperado ? user?.cooperativaCnpj : undefined;
+  const [anosFechados, setAnosFechados] = useState<{ cnpj: string; anos: number[] }>();
+  const [erroAnosFechados, setErroAnosFechados] = useState(false);
+  useEffect(() => {
+    if (!cnpjFechamento || !tabActive) return;
+    const controller = new AbortController();
+    setErroAnosFechados(false);
+    void secureApiFetchAnos(
+      `/api/extratos-anuais?view=fechados&cnpj=${encodeURIComponent(cnpjFechamento)}`,
+      { signal: controller.signal, cache: "no-store" }
+    ).then(async (res) => {
+      if (!res.ok) throw new Error("Falha ao consultar os anos finalizados");
+      const { anos } = await res.json();
+      if (!controller.signal.aborted) setAnosFechados({ cnpj: cnpjFechamento, anos });
+    }).catch(() => {
+      if (!controller.signal.aborted) setErroAnosFechados(true);
+    });
+    return () => controller.abort();
+  }, [cnpjFechamento, tabActive]);
+  const anosDaCooperativa = anosFechados?.cnpj === cnpjFechamento ? anosFechados?.anos : undefined;
+  const mesAtivo = useCallback((mes: string) =>
+    !anosDaCooperativa?.some((ano) => pertenceAno(ano, mes)), [anosDaCooperativa]);
   const cooperadoPodeEnviarFotos = cooperadoEnvioFotosEntregaEnabled();
   const entregasPwaLeve = isCooperado && cooperadoCooperadoEntregasLeveUiForUser(user);
   const { syncing, syncingForUi } = useSyncStatus();
@@ -4894,22 +4918,24 @@ export default function NotasPedidoCooperadoMain() {
       )}
 
       {isCooperado ? (
-        <>
+        cnpjFechamento && (erroAnosFechados || !anosDaCooperativa) ? (
+          <p role="status">{erroAnosFechados ? "Não foi possível consultar os anos finalizados. Atualize a tela para tentar de novo." : "Consultando anos finalizados…"}</p>
+        ) : <>
           {abaCooperado === "ficha" ? (
             <CooperadoMinhaFichaTab
               cooperadoId={cooperadoId!}
               cooperativaId={coopId}
               nomeCooperado={nomeCooperadoExibicao}
-              resumos={resumosFichaCooperado}
+              resumos={resumosFichaCooperado.filter((resumo) => mesAtivo(resumo.mesReferencia))}
               painelRotaAtiva={tabActive && abaCooperado === "ficha"}
               pagamentosRealizadosCache={
                 entregasPwaLeve || messenger
-                  ? pwaEntregasResumosSnap?.pagamentosRealizados
+                  ? pwaEntregasResumosSnap?.pagamentosRealizados.filter((resumo) => mesAtivo(resumo.mesReferencia))
                   : undefined
               }
               fotosFichaLiquidadaCache={
                 entregasPwaLeve || messenger
-                  ? pwaEntregasResumosSnap?.fotosFichaLiquidada
+                  ? pwaEntregasResumosSnap?.fotosFichaLiquidada?.filter((resumo) => mesAtivo(resumo.mesReferencia))
                   : undefined
               }
               getEscolaLabel={getEscolaLabelCooperado}
@@ -4930,7 +4956,7 @@ export default function NotasPedidoCooperadoMain() {
                 </div>
               ) : (
                 <CooperadoEntregasPorMes
-                  resumos={resumosMensaisCooperado}
+                  resumos={resumosMensaisCooperado.filter((resumo) => mesAtivo(resumo.mesReferencia))}
                   nomeCooperado={nomeCooperadoExibicao}
                   ultimaNotaEnviadaIds={ultimaNotaEnviadaIds}
                   painelRotaAtiva={tabActive && abaCooperado === "entregas"}

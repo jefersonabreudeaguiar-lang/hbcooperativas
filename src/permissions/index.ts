@@ -357,6 +357,7 @@ const COOPERADO_MENU: { href: string; label: string; resource: Resource }[] = [
   { href: "/meu-cadastro", label: "Meu cadastro", resource: "dashboard" },
   { href: "/comunicados", label: "Avisos", resource: "comunicados" },
   { href: "/prestacao-contas", label: "Prestação de contas", resource: "prestacao_contas" },
+  { href: "/fechamento-anual", label: "Anos finalizados", resource: "dashboard" },
 ];
 
 /** Menu hamburger mobile do cooperado — sem repetir a barra inferior. */
@@ -367,6 +368,7 @@ const COOPERADO_DRAWER_MENU: { href: string; label: string; resource: Resource }
   { href: "/mensalidades", label: "Mensalidades", resource: "mensalidades" },
   { href: "/comunicados", label: "Avisos", resource: "comunicados" },
   { href: "/prestacao-contas", label: "Prestação de contas", resource: "prestacao_contas" },
+  { href: "/fechamento-anual", label: "Anos finalizados", resource: "dashboard" },
 ];
 
 const V2_COOPERADO_MENU: { href: string; label: string; resource: Resource }[] = [
@@ -455,6 +457,7 @@ const DIRETORIA_MENU: { href: string; label: string; resource: Resource }[] = [
   { href: "/fechamento-mensal", label: "Fechamento mensal", resource: "fechamento" },
   { href: "/faturamento", label: "NFe Coop", resource: "relatorios" },
   { href: "/contador/dashboard", label: "Central do contador", resource: "contador" },
+  { href: "/fechamento-anual", label: "Fechamento", resource: "relatorios" },
 ];
 
 const RESPONSAVEL_HREFS = [
@@ -472,6 +475,7 @@ const RESPONSAVEL_HREFS = [
   "/reclamacoes",
   "/relatorios",
   "/fechamento-mensal",
+  "/fechamento-anual",
   "/faturamento",
   "/conta-coop",
 ];

@@ -13,6 +13,7 @@ export type CooperadoFinanceiroRemoto = {
   cooperadoId: string;
   cooperativaId: string;
   fetchedAt: string;
+  anosFechados?: number[];
   paridade: LeituraFinanceiraParidadeCooperado;
   historicoPagamentos?: CooperadoHistoricoPagamentos;
   entregasPorMes?: (ReturnType<typeof agregarItensFichaMes> & { mes: string })[];

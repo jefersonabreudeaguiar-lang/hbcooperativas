@@ -20,6 +20,7 @@ export function montarExtratosAnuais(
   ano: number,
   ate: string,
   pagamentos: readonly PagamentoCooperadoRegistro[],
+  porCompetencia = false,
 ): ExtratoAnualCooperado[] {
   const porCooperado = new Map(cooperados.map(c => [c.id, {
     cooperadoId: c.id, nome: c.nomeCompleto, ano, ate, entregas: [] as EntregaAnual[],
@@ -42,7 +43,10 @@ export function montarExtratosAnuais(
     const data = new Date(p.pagoEm);
     if (!Number.isFinite(data.getTime())) continue;
     const dia = dataIsoCooperativa(data);
-    if (!dia.startsWith(`${ano}-`) || dia > ate) continue;
+    const meses = [p.mesReferencia, ...(p.mesesReferencia ?? [])].filter(Boolean);
+    if (porCompetencia && meses.length) {
+      if (!meses.every((mes) => mes.startsWith(`${ano}-`))) continue;
+    } else if (!dia.startsWith(`${ano}-`) || dia > ate) continue;
     extrato.financeiro.recebido += Math.round((p.valorLiquido ?? 0) * 100);
     extrato.financeiro.descontosEfetivados += Math.round((p.descontoCooperativa ?? 0) * 100);
     for (const desconto of p.descontosExtras ?? []) {

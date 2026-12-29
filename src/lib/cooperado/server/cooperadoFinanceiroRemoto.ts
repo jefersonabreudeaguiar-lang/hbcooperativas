@@ -1,3 +1,5 @@
+import { listarAnosFechados } from "@/lib/cooperado/server/anosFechados";
+import { projetarAnoAtivoCooperado } from "@/services/fechamentoAnual";
 import { getSupabaseAdmin } from "@/lib/supabase/admin";
 import { emptyInitialData } from "@/mock/data";
 import { fetchCooperadosFromStorage } from "@/lib/supabase/cooperadosStorage";
@@ -27,11 +29,12 @@ const inflight = new Map<string, Promise<CloudViews>>();
 async function readCloudData(cnpj: string) {
   const sb = getSupabaseAdmin();
   if (!sb) throw new Error("Nuvem indisponível");
-  const [{ data: rows, error }, cooperados, op, table] = await Promise.all([
+  const [{ data: rows, error }, cooperados, op, table, anosFechados] = await Promise.all([
     sb.from("cooperativas").select("*").eq("cnpj", cnpj).limit(1),
     fetchCooperadosFromStorage(sb, cnpj, { complete: true }),
     fetchOperacionalSync(sb, cnpj),
     fetchNotasFromTable(sb, cnpj, undefined, true),
+    listarAnosFechados(sb, cnpj),
   ]);
   if (error || !rows?.length || !op) throw new Error("Dados financeiros indisponíveis");
   const coop = cooperativaFromCloudRow(rows[0] as Record<string, unknown>);
@@ -45,7 +48,7 @@ async function readCloudData(cnpj: string) {
     mensalidades: op.mensalidades ?? [], config: { ...emptyInitialData.config, ...op.config },
     notasPedidoExcluidas: op.notasPedidoExcluidas ?? [],
   };
-  return { sb, coop, data };
+  return { sb, coop, data, anosFechados };
 }
 
 const cloudDataInFlight = new Map<string, Promise<Awaited<ReturnType<typeof readCloudData>>>>();
@@ -56,7 +59,7 @@ async function read(cnpj: string, cooperadoId: string): Promise<CloudViews> {
     cloud = readCloudData(cnpj).finally(() => cloudDataInFlight.delete(cnpj));
     cloudDataInFlight.set(cnpj, cloud);
   }
-  const { sb, coop, data: snapshot } = await cloud;
+  const { sb, coop, data: snapshot, anosFechados } = await cloud;
   let data = snapshot;
   const canon = resolverCooperadoIdCanonico(data, cooperadoId, coop.id);
   const aliases = data.cooperados.filter((c) => resolverCooperadoIdCanonico(data, c.id, coop.id) === canon).map((c) => c.id);
@@ -74,6 +77,7 @@ async function read(cnpj: string, cooperadoId: string): Promise<CloudViews> {
   }
   // Reconstrói somente em memória as fichas ausentes de notas já conferidas na nuvem.
   data = cooperadoFinanceiroScopedData(reconciliarFichaFromNotasConferidas(data), canon, coop.id);
+  data = projetarAnoAtivoCooperado(data, anosFechados);
   const meses = [...new Set([
     ...data.fichaCorrida.map((f) => f.mesReferencia),
     ...(data.valoresAvulsosReceber ?? []).filter((v) => v.status === "pendente").map((v) => v.mesReferencia),
@@ -86,7 +90,7 @@ async function read(cnpj: string, cooperadoId: string): Promise<CloudViews> {
   const paridade = leituraFinanceiraParidadeCooperado(data, canon, coop.id);
   return {
     creditoBaseCents: Math.round(hbCreditCreditoBaseReais(data, canon, coop.id) * 100),
-    finance: { cooperadoId: canon, cooperativaId: coop.id, fetchedAt: new Date().toISOString(), paridade,
+    finance: { cooperadoId: canon, cooperativaId: coop.id, fetchedAt: new Date().toISOString(), anosFechados, paridade,
       historicoPagamentos: buildCooperadoHistoricoPagamentos(data, canon, coop.id),
       entregasPorMes: meses.slice().reverse().map((mes) => ({
         mes,

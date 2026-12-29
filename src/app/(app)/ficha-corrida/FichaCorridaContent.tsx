@@ -5,6 +5,7 @@ import dynamic from "next/dynamic";
 import { useMemo, useState, useEffect, useCallback, useRef } from "react";
 import { useSearchParams } from "next/navigation";
 import { QrCode, XCircle, Wallet, CheckCircle2, FileDown, PenLine, BookOpen, CreditCard, History, Users, ChevronDown, Pencil, RefreshCw, Eye } from "lucide-react";
+import { projetarAnoAtivoCooperado } from "@/services/fechamentoAnual";
 import { useAppDataSelectorForDomainsWhenActive } from "@/hooks/useAppData";
 import { useEnsureAppDataWarm } from "@/hooks/useEnsureAppDataWarm";
 import type { AppDataNotifyDomain } from "@/lib/performance/appDataDomainNotify";
@@ -331,10 +332,14 @@ function FichaCorridaPageInner() {
     tabActive && financeiroDormant,
     readModelsRevision + appDataWarmTick
   );
-  const data = financeiroDormant
+  const dadosBrutos = financeiroDormant
     ? dataDormant
     : dataLive ??
       (!isCooperado ? (isAppDataWarm() ? getData() : peekStaffGestaoLastGood()) : null);
+  const anosFechados = financeiroRemoto?.anosFechados;
+  const data = useMemo(() => dadosBrutos && isCooperado && anosFechados?.length
+    ? projetarAnoAtivoCooperado(dadosBrutos, anosFechados)
+    : dadosBrutos, [dadosBrutos, isCooperado, anosFechados]);
   const hbDescontosRevision = useContaCoopDescontosRevisionWhenLive(!financeiroDormant);
   const financeiroUiEpoch = financeiroDormant ? readModelsRevision : hbDescontosRevision;
   const searchParams = useSearchParams();
