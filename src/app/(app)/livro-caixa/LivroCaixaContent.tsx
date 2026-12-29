@@ -8,6 +8,8 @@ import { useCooperadoTabPanelActive } from "@/hooks/useCooperadoTabPanelActive";
 import type { AppDataNotifyDomain } from "@/lib/performance/appDataDomainNotify";
 import { useAuth } from "@/modules/auth/AuthProvider";
 import { canUser } from "@/permissions";
+import { secureApiFetch } from "@/lib/security/clientSession";
+import { preservarLancamentosManuaisLivroCaixa, type OperacionalLivroCaixaSlice } from "@/services/livroCaixaPagamentoGuard";
 import { resolveGestaoCooperativaId } from "@/utils/cooperativa";
 import { PageHeader, Modal } from "@/components/ui/Table";
 import { Button } from "@/components/ui/Button";
@@ -92,6 +94,11 @@ export default function LivroCaixaPage() {
   const router = useRouter();
   const coopId = resolveGestaoCooperativaId(accountUser ?? user, data);
   const tabActive = useCooperadoTabPanelActive("/livro-caixa");
+  const [caixaConfirmado, setCaixaConfirmado] = useState<{
+    coopId: string;
+    dados: OperacionalLivroCaixaSlice;
+  }>();
+  const [revisaoCaixa, setRevisaoCaixa] = useState(0);
   const dataCaixaLastroRef = useRef<ReturnType<typeof reconciliarLivroCaixaContabilCooperativa> | null>(
     null
   );
@@ -179,16 +186,36 @@ export default function LivroCaixaPage() {
 
   useReconciliarLivroCaixaGestao(coopId, Boolean(coopId && tabActive));
 
+  useEffect(() => {
+    if (!tabActive || !coopId || !permUser || !canUser(permUser, "livro_caixa", "view")) return;
+    const controller = new AbortController();
+    void (async () => {
+      const cnpj = await resolveCooperativaCnpj(getDataOperationalTruth(), coopId, permUser);
+      if (!cnpj || controller.signal.aborted) return;
+      const response = await secureApiFetch(
+        "/api/cooperativa-sync?section=livro-caixa&cnpj=" + encodeURIComponent(cnpj),
+        { signal: controller.signal, cache: "no-store" },
+      );
+      if (!response.ok) return;
+      const dados: OperacionalLivroCaixaSlice = await response.json();
+      if (!controller.signal.aborted) setCaixaConfirmado({ coopId, dados });
+    })().catch(() => {});
+    return () => controller.abort();
+  }, [coopId, permUser, revisaoCaixa, tabActive]);
+
   const dataCaixa = useMemo(() => {
     if (!data || !coopId) return null;
     if (!tabActive && dataCaixaLastroRef.current) return dataCaixaLastroRef.current;
+    const base = caixaConfirmado?.coopId === coopId
+      ? preservarLancamentosManuaisLivroCaixa(caixaConfirmado.dados, data)
+      : data;
     const next = reconciliarLivroCaixaContabilCooperativa(
-      posProcessarIntegridadePagamentosCooperativa(data, { reconciliarLivroCaixa: false }),
+      posProcessarIntegridadePagamentosCooperativa(base, { reconciliarLivroCaixa: false }),
       coopId
     );
     dataCaixaLastroRef.current = next;
     return next;
-  }, [data, coopId, tabActive]);
+  }, [data, coopId, tabActive, caixaConfirmado]);
 
   const fimPeriodoPadrao = useMemo(() => {
     if (!dataCaixa || !coopId) return hojeIso;
@@ -665,6 +692,7 @@ export default function LivroCaixaPage() {
           const cnpj = await resolveCooperativaCnpj(getDataOperationalTruth(), coopId, permUser);
           if (!cnpj) throw new Error("Não foi possível identificar a cooperativa.");
           await pushLivroCaixaToCloud(cnpj, coopId);
+          setRevisaoCaixa((revisao) => revisao + 1);
           if (!publicacaoPendenteRef.current) setFeedbackCaixa("Livro Caixa sincronizado.");
         } catch (error) {
           if (publicacaoPendenteRef.current) continue;

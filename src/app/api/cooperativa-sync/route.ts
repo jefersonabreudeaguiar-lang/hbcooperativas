@@ -60,6 +60,18 @@ async function readSync(request: Request) {
     return NextResponse.json({ configured: false, contratos: null, operacional: null });
   }
 
+  if (searchParams.get("section") === "livro-caixa") {
+    if (!guard.session || !canSessionPerform(guard.session, "livro_caixa", "view")) {
+      return NextResponse.json({ error: "Sem acesso ao Livro Caixa." }, { status: 403 });
+    }
+    const operacional = await fetchOperacionalSync(supabase, cnpj);
+    if (!operacional) return NextResponse.json({ error: "Livro Caixa indisponível." }, { status: 404 });
+    return NextResponse.json({
+      livroCaixa: operacional.livroCaixa ?? [],
+      livroCaixaExcluidos: operacional.livroCaixaExcluidos ?? [],
+    }, { headers: { "Cache-Control": "private, no-store" } });
+  }
+
   if (searchParams.get("section") === "contratos") {
     const contratos = await fetchContratosSync(supabase, cnpj);
     return NextResponse.json({ configured: true, contratos });
