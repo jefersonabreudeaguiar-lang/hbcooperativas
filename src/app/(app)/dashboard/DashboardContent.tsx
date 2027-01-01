@@ -87,11 +87,11 @@ import {
   requestVotacaoOperacionalSync,
 } from "@/services/syncRequest";
 import { cooperadoGaExibicaoZeradaPrecisaRecoveryNuvem } from "@/lib/cooperado/cooperadoGaExibicaoFinanceiraRecovery";
+import { useSyncStatus } from "@/components/sync/CooperativaSyncProvider";
 import { staffGestaoHydrateIncompleto } from "@/lib/staff/staffOperacionalColdHydrate";
 import { syncOperacionalFromCloud } from "@/services/cooperativaSyncCloudService";
 import { syncNotasPedidoFromCloudStaffCoalesced } from "@/lib/performance/staffNotasPullCoordinator";
 import { getRelatorioLancamentosEmAbertoResponsavel } from "@/services/responsavelPainelIndex";
-import { useSyncStatus } from "@/components/sync/CooperativaSyncProvider";
 import { useCooperadoFluxoPadrao } from "@/hooks/useCooperadoFluxoPadrao";
 import { useCooperadoInicioValorReceberCardState } from "@/hooks/useCooperadoInicioValorReceberCardState";
 import { useHbV2InicioValorReceberCard } from "@/hooks/useHbV2InicioValorReceberCard";
@@ -295,7 +295,7 @@ function CooperadoMuralInicio() {
   const pendencias = prestacoes.length;
 
   return (
-    <section aria-label="Mural da cooperativa" className="mb-5 max-w-3xl space-y-3">
+    <section aria-label="Mural da cooperativa" className="mt-6 max-w-3xl space-y-3">
       <nav aria-label="Atalhos do mural" className="grid grid-cols-2 gap-2 sm:gap-3">
         <Link href="/comunicados" className="flex flex-col gap-1 rounded-xl border border-green-200 bg-white px-3 py-3 text-sm font-semibold text-green-900 hover:bg-green-50">
           <span>Avisos</span>
@@ -328,22 +328,28 @@ function CooperadoDashboard() {
   if (user && shouldRenderCooperadoJefersonRebuildShell("inicio", user)) {
     return (
       <CooperadoInicioSafeRoot>
-        <CooperadoMuralInicio />
         {avisoExtrato}
         <CooperadoJefersonRebuildTabCorpo tab="inicio" user={user} />
+        <CooperadoMuralInicio />
       </CooperadoInicioSafeRoot>
     );
   }
   if (user && isCooperadoJefersonRebuildInicioAtivo(user)) {
     return (
       <CooperadoInicioSafeRoot>
-        <CooperadoMuralInicio />
         {avisoExtrato}
         <CooperadoJefersonRebuildInicioPage user={user} />
+        <CooperadoMuralInicio />
       </CooperadoInicioSafeRoot>
     );
   }
-  return <><CooperadoMuralInicio />{avisoExtrato}<CooperadoDashboardMain /></>;
+  return (
+    <>
+      {avisoExtrato}
+      <CooperadoDashboardMain />
+      <CooperadoMuralInicio />
+    </>
+  );
 }
 
 function CooperadoDashboardMain() {
