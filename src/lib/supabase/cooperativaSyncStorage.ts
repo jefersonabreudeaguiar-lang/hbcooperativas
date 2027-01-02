@@ -1,3 +1,4 @@
+import { prepararLivroCaixaSync } from "@/services/livroCaixaSyncPayload";
 import { preservarCotasIngresso } from "@/services/cotaIngressoMerge";
 import { preservarExclusoesDeNotas } from "@/services/prestacaoContasService";
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -196,6 +197,7 @@ export type UploadOperacionalSyncOptions = {
   skipPagamentoConfirmadoProtection?: boolean;
   /** Somente reset administrativo explícito da cota. */
   skipCotaProtection?: boolean;
+  somenteLivroCaixaCoopId?: string;
 };
 
 export type UploadOperacionalSyncResult =
@@ -208,6 +210,9 @@ export async function uploadOperacionalSync(
   payload: OperacionalSyncPayload,
   options?: UploadOperacionalSyncOptions
 ): Promise<UploadOperacionalSyncResult> {
+  if (!options?.somenteLivroCaixaCoopId && idsDuplicadosInconsistentesFichaCorrida(payload.fichaCorrida).length) {
+    return { ok: false, error: "Sincronização interrompida porque o mesmo ID identifica lançamentos diferentes." };
+  }
   const holder = crypto.randomUUID();
   const lockArgs = { p_cnpj: cnpj, p_holder: holder };
   const esperarAte = Date.now() + 15_000;
@@ -239,13 +244,18 @@ async function gravarOperacionalSync(
   payload: OperacionalSyncPayload,
   options?: UploadOperacionalSyncOptions
 ): Promise<UploadOperacionalSyncResult> {
-  if (idsDuplicadosInconsistentesFichaCorrida(payload.fichaCorrida).length) {
-    return { ok: false, error: "Sincronização interrompida porque o mesmo ID identifica lançamentos diferentes." };
+  const existing = await fetchOperacionalSync(supabase, cnpj);
+  if (options?.somenteLivroCaixaCoopId) {
+    if (!existing || existing.fullReset) {
+      return { ok: false, error: "O Livro Caixa está indisponível para gravação neste momento." };
+    }
+    const caixa = prepararLivroCaixaSync(existing, payload, options.somenteLivroCaixaCoopId);
+    const final = resolverSequenciasManuaisConcorrentes(existing, { ...caixa, wipeNotas: existing.wipeNotas });
+    const gravado = await uploadJson(supabase, cnpj, "operacional.json", final);
+    return gravado.ok ? { ok: true, blockedDowngrades: [] } : gravado;
   }
   let toUpload = payload;
   let blockedDowngrades: PagamentoDowngradeBloqueado[] = [];
-
-  const existing = await fetchOperacionalSync(supabase, cnpj);
   if ((existing?.operationalResetVersion ?? 0) > (payload.operationalResetVersion ?? 0) ||
       (existing?.fullReset && !payload.fullReset)) {
     return { ok: false, error: "A base foi restaurada durante a gravação. Atualize antes de tentar novamente." };

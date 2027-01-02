@@ -6,7 +6,7 @@ import { mergeLivroCaixaOrigensCadastroFromCloud } from "@/lib/livro-caixa/livro
 import { isLancamentoManualEditavel } from "@/lib/livro-caixa/lancamentoManual";
 
 /** Mantém os outros domínios exatamente como foram consultados na nuvem. */
-export function prepararLivroCaixaSync(cloud: OperacionalSyncPayload, local: AppData, coopId: string): OperacionalSyncPayload {
+export function prepararLivroCaixaSync(cloud: OperacionalSyncPayload, local: Partial<Pick<AppData, "livroCaixa" | "livroCaixaControleAnual" | "livroCaixaExcluidos" | "livroCaixaOrigensCadastro">>, coopId: string): OperacionalSyncPayload {
   const controle = mergeLivroCaixaControleAnualFromCloud(
     local.livroCaixaControleAnual?.find((c) => c.cooperativaId === coopId),
     cloud.livroCaixaControleAnual?.find((c) => c.cooperativaId === coopId),

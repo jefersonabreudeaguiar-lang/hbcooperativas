@@ -2043,7 +2043,16 @@ export async function pushLivroCaixaToCloud(cnpj: string, coopId: string): Promi
     const res = await secureApiFetch("/api/cooperativa-sync", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ cnpj: digits, section: "operacional", payload }),
+      body: JSON.stringify({
+        cnpj: digits,
+        section: "livro-caixa",
+        payload: {
+          livroCaixa: payload.livroCaixa,
+          livroCaixaExcluidos: payload.livroCaixaExcluidos,
+          livroCaixaControleAnual: payload.livroCaixaControleAnual,
+          livroCaixaOrigensCadastro: payload.livroCaixaOrigensCadastro,
+        },
+      }),
     });
     if (!res.ok) {
       const json = await res.json().catch(() => ({}));

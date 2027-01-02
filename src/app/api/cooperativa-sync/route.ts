@@ -298,6 +298,27 @@ async function writeSync(request: Request) {
     return NextResponse.json({ success: true, section }, { status: 201 });
   }
 
+  if (section === "livro-caixa") {
+    const session = guard.session;
+    if (!session || !["create", "edit", "delete"].every((acao) =>
+      canSessionPerform(session, "livro_caixa", acao as "create" | "edit" | "delete"))) {
+      return NextResponse.json({ error: "Sem permissão para sincronizar o Livro Caixa." }, { status: 403 });
+    }
+    const cooperativa = await supabase.from("cooperativas").select("id").eq("cnpj", cnpj).single();
+    if (cooperativa.error || !cooperativa.data?.id || !Array.isArray(body.payload.livroCaixa)) {
+      return NextResponse.json({ error: "Dados do Livro Caixa inválidos." }, { status: 400 });
+    }
+    const salvo = await uploadOperacionalSync(supabase, cnpj, body.payload as OperacionalSyncPayload, {
+      somenteLivroCaixaCoopId: cooperativa.data.id,
+    });
+    if (!salvo.ok) return NextResponse.json({ error: salvo.error }, { status: 409 });
+    await logServerMutationAudit(supabase, session, cnpj, {
+      action: "editar", entityType: "livro_caixa", entityId: cnpj,
+      summary: "Livro Caixa publicado na nuvem.",
+    });
+    return NextResponse.json({ success: true, section }, { status: 201 });
+  }
+
   if (section === "operacional") {
     const raw = body.payload as OperacionalSyncPayload;
     if (Array.isArray(raw.fichaCorrida) && idsDuplicadosInconsistentesFichaCorrida(raw.fichaCorrida).length) {
