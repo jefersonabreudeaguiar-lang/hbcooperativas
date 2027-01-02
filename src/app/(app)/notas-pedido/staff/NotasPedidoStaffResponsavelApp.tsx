@@ -223,7 +223,8 @@ import {
   deveRecuperarFilaConferirVazia,
   listNotasFilaConferenciaDeDados,
 } from "@/services/responsavelPainelIndex";
-import { montarRelatorioEmAbertoConferir } from "@/components/notas/montarRelatorioEmAbertoConferir";
+import { secureApiFetch } from "@/lib/security/clientSession";
+import type { montarRelatorioEmAbertoConferir } from "@/components/notas/montarRelatorioEmAbertoConferir";
 import { LancamentosEmAbertoPainelView } from "@/components/notas/LancamentosEmAbertoPainelView";
 import { listarResumosMensaisEntregas, filtrarResumosEntregasPendentes, filtrarResumosMesesNaoQuitados } from "@/services/cooperadoEntregasService";
 import {
@@ -1805,8 +1806,6 @@ export default function NotasPedidoStaffMain() {
     filaNavCount,
     removerNotaDaFilaSticky,
     touchNotaNaFilaSticky,
-    emAberto,
-    emAbertoCount: cooperadosComLancamentoAbertoCount,
   } = useConferirProjection({
     coopId,
     vista: vistaResponsavel,
@@ -2014,13 +2013,40 @@ export default function NotasPedidoStaffMain() {
     pendentesEstaveis.length === 0 &&
     filaNavCount === 0;
 
-  const relatorioEmAbertoConferir = useMemo(() => {
-    if (!mostrarPainelLancamentosAberto || !coopId) return null;
-    const fonte =
-      (isAppDataWarm() ? getData() : null) ?? dataLeitura ?? peekStaffGestaoLastGood();
-    if (!fonte) return null;
-    return montarRelatorioEmAbertoConferir(fonte, coopId, filtroCooperadoId || undefined);
-  }, [mostrarPainelLancamentosAberto, coopId, dataLeitura, filtroCooperadoId, hbDescontosRevision]);
+  type RelatorioConfirmado = Omit<ReturnType<typeof montarRelatorioEmAbertoConferir>, "porCooperado"> & {
+    cooperadosCount: number;
+  };
+  const chaveEmAberto = JSON.stringify([user?.id, coopId, filtroCooperadoId]);
+  const [consultaEmAberto, setConsultaEmAberto] = useState<{
+    chave: string; relatorio?: RelatorioConfirmado; erro?: boolean;
+  }>();
+  const [revisaoEmAberto, setRevisaoEmAberto] = useState(0);
+  const resultadoEmAberto = consultaEmAberto?.chave === chaveEmAberto ? consultaEmAberto : undefined;
+  const relatorioEmAbertoConferir = resultadoEmAberto?.relatorio;
+  const cooperadosComLancamentoAbertoCount = relatorioEmAbertoConferir?.cooperadosCount ?? 0;
+
+  useEffect(() => {
+    if (!tabActive || !mostrarPainelLancamentosAberto || !coopId || !user) return;
+    const controller = new AbortController();
+    setConsultaEmAberto(undefined);
+    void (async () => {
+      const cnpj = await resolveCooperativaCnpj(getData(), coopId, user);
+      if (controller.signal.aborted) return;
+      if (!cnpj) throw new Error("Cooperativa indisponível");
+      const params = new URLSearchParams({ cnpj });
+      if (filtroCooperadoId) params.set("cooperadoId", filtroCooperadoId);
+      const resposta = await secureApiFetch("/api/cooperativa-sync/em-aberto?" + params, {
+        signal: controller.signal,
+        cache: "no-store",
+      });
+      if (!resposta.ok) throw new Error("Consulta indisponível");
+      const relatorio: RelatorioConfirmado = await resposta.json();
+      if (!controller.signal.aborted) setConsultaEmAberto({ chave: chaveEmAberto, relatorio });
+    })().catch(() => {
+      if (!controller.signal.aborted) setConsultaEmAberto({ chave: chaveEmAberto, erro: true });
+    });
+    return () => controller.abort();
+  }, [tabActive, mostrarPainelLancamentosAberto, coopId, user, filtroCooperadoId, chaveEmAberto, revisaoEmAberto]);
 
   const contratosEntrega =
     useAppDataSelectorForDomainsWhenActive(
@@ -4686,28 +4712,18 @@ export default function NotasPedidoStaffMain() {
               linhasTabela={relatorioEmAbertoConferir.linhasTabela}
               totalGeral={relatorioEmAbertoConferir.totalGeral}
               detalharPorMes={relatorioEmAbertoConferir.detalharPorMes}
-              cooperadosCount={relatorioEmAbertoConferir.porCooperado.length}
-            />
-          ) : mostrarPainelLancamentosAberto && coopId && emAberto.count > 0 ? (
-            <LancamentosEmAbertoPainelView
-              linhasTabela={emAberto.linhas.map((l) => ({
-                id: l.cooperadoId,
-                cooperado: l.cooperado,
-                mesesLabel: l.mesesLabel,
-                entregas: l.entregas,
-                total: l.total,
-                situacao: "—",
-              }))}
-              totalGeral={emAberto.total}
-              detalharPorMes={false}
-              cooperadosCount={emAberto.count}
+              cooperadosCount={relatorioEmAbertoConferir.cooperadosCount}
             />
           ) : mostrarPainelLancamentosAberto ? (
-            <div className="rounded-2xl border border-amber-200 bg-amber-50/90 px-5 py-6 text-center">
-              <p className="text-base font-semibold text-amber-950">Abrindo lançamentos deste aparelho…</p>
-              <p className="text-sm text-amber-900/80 mt-1 max-w-md mx-auto">
-                O que já estava em aberto reaparece na hora. A nuvem entra em segundo plano.
+            <div role="status" className="rounded-2xl border border-amber-200 bg-amber-50/90 px-5 py-6 text-center">
+              <p className="font-semibold text-amber-950">
+                {resultadoEmAberto?.erro ? "Não foi possível confirmar os valores na nuvem." : "Conferindo lançamentos e pagamentos na nuvem…"}
               </p>
+              {resultadoEmAberto?.erro && (
+                <Button className="mt-3" onClick={() => setRevisaoEmAberto((revisao) => revisao + 1)}>
+                  Tentar novamente
+                </Button>
+              )}
             </div>
           ) : null}
 
