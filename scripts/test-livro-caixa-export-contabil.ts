@@ -3,7 +3,7 @@
  * Uso: npx tsx scripts/test-livro-caixa-export-contabil.ts
  */
 import assert from "node:assert/strict";
-import type { AppData, FichaCorrida, NotaPedido, PagamentoCooperadoRegistro } from "../src/types/index.ts";
+import type { AppData, FichaCorrida, LivroCaixaLancamento, NotaPedido, PagamentoCooperadoRegistro } from "../src/types/index.ts";
 import {
   buildLivroCaixaPacoteContabil,
   naturezaMovimentoLivroCaixa,
@@ -138,6 +138,26 @@ assert.ok(livro.includes("12345678901"), "deve incluir CPF");
 const eventos = pacote.files.find((f) => f.name === "03_EVENTOS_PAGAMENTO.csv")!.content;
 assert.ok(eventos.includes("OK"), "check bruto = líquido + retenções");
 assert.ok(eventos.includes("100.00"), "HB na aba eventos");
+
+const baixa = data.livroCaixa!.find(l => l.origem === "pagamento_cooperado")!;
+const retencaoLegada: LivroCaixaLancamento = {
+  ...baixa, id: "retencao-legada", origemId: "pg_desc_pg_test_1_7_manual",
+  origem: "desconto_ficha", tipo: "credito", valor: 20, historico: "Retenção histórica",
+};
+const ajuste: LivroCaixaLancamento = {
+  ...retencaoLegada, id: "ajuste-retencao", origemId: "pg_desc_pg_test_1_0_conciliacao",
+  tipo: "debito", historico: "Ajuste de retenção após conciliação",
+};
+const corrigido = buildLivroCaixaPacoteContabil(
+  { ...data, livroCaixa: [...data.livroCaixa!, retencaoLegada, ajuste] },
+  COOP, "Coop Teste", "62351750000165", { modo: "mes", mesReferencia: "2026-09" },
+);
+const capaCorrigida = corrigido.files.find(f => f.name === "01_CAPA.csv")!.content;
+assert.match(capaCorrigida, /Saldo final corrido \(R\$\).*?-835\.10/);
+assert.match(capaCorrigida, /Saldo caixa efetivo referência \(R\$\).*?-835\.10/);
+assert.match(corrigido.files.find(f => f.name === "02_LIVRO_CAIXA.csv")!.content, /Ajuste de retenção/);
+assert.match(corrigido.files.find(f => f.name === "03_EVENTOS_PAGAMENTO.csv")!.content, /OK.*164\.90/);
+assert.match(corrigido.files.find(f => f.name === "04_RETENCOES_E_HB.csv")!.content, /Ajustes de retenção.*-20\.00/);
 
 const pagamentoDeOutraCompetencia = {
   ...pagamento,

@@ -5,6 +5,7 @@ import {
   auditarLivroCaixaContabilCooperativa,
   getControleAnualLivroCaixa,
   isOrigemRetencaoContabil,
+  lancamentosLivroCaixa,
   lancamentosLivroCaixaPorData,
   pagamentoIdFromOrigemId,
 } from "@/services/livroCaixaService";
@@ -16,11 +17,16 @@ import {
   saldoLivroCaixaAntesData,
   saldoLivroCaixaAntesMes,
 } from "@/services/livroCaixaPlanilha";
+import { calcularResumoLiquidoLivroCaixa } from "@/services/livroCaixaResumoCooperado";
 import { getTotalAPagarCooperado } from "@/services/notaPedidoService";
 import { listCooperadosDaCooperativa } from "@/services/cooperadoCloudService";
 import type { LivroCaixaRelatorioPlanilhaOpts } from "@/utils/livroCaixaRelatorioHtml";
 
 export type LivroCaixaNaturezaMovimento = "movimento_caixa" | "retencao_ficha";
+
+function valorComSinal(lancamento: LivroCaixaLancamento): number {
+  return lancamento.tipo === "credito" ? lancamento.valor : -lancamento.valor;
+}
 
 const ORIGEM_LABELS: Record<LivroCaixaOrigem, string> = {
   manual: "Manual",
@@ -259,13 +265,20 @@ export function buildLivroCaixaPacoteContabil(
   const debitosPeriodo = round2(lancamentos.filter((l) => l.tipo === "debito").reduce((s, l) => s + l.valor, 0));
   const retencoesPeriodo = round2(
     lancamentos
-      .filter((l) => l.tipo === "credito" && isOrigemRetencaoContabil(l.origem))
-      .reduce((s, l) => s + l.valor, 0)
+      .filter((l) => isOrigemRetencaoContabil(l.origem))
+      .reduce((s, l) => s + valorComSinal(l), 0)
   );
-  const saldoEfetivoFromResumo =
-    opts.modo === "mes" && opts.mesReferencia
-      ? round2(creditosPeriodo - debitosPeriodo - retencoesPeriodo)
-      : round2(saldoFinal - retencoesPeriodo);
+  const fimPeriodo = opts.modo === "dia" && opts.dataIso
+    ? opts.dataIso
+    : opts.modo === "periodo" && opts.dataAte
+      ? opts.dataAte
+      : `${opts.mesReferencia ?? new Date().toISOString().slice(0, 7)}-31`;
+  const saldoEfetivoFromResumo = calcularResumoLiquidoLivroCaixa(
+    data.pagamentosCooperado,
+    lancamentosLivroCaixa(data, cooperativaId),
+    fimPeriodo,
+    fimPeriodo,
+  ).saldo;
 
   const capaRows: (string | number)[][] = [
     ["Cooperativa", cooperativaNome],
@@ -276,12 +289,12 @@ export function buildLivroCaixaPacoteContabil(
     ["Saldo inicial período (R$)", saldoInicial.toFixed(2)],
     ["Créditos período (R$)", creditosPeriodo.toFixed(2)],
     ["Débitos período (R$)", debitosPeriodo.toFixed(2)],
-    ["Retenções ficha período (R$)", retencoesPeriodo.toFixed(2)],
+    ["Retenções líquidas da ficha no período (R$)", retencoesPeriodo.toFixed(2)],
     ["Saldo final corrido (R$)", saldoFinal.toFixed(2)],
     ["Saldo caixa efetivo referência (R$)", saldoEfetivoFromResumo.toFixed(2)],
     [
       "Observação",
-      "Retenções (taxa, mensalidade e descontos na ficha) não são entrada bancária; use a coluna Natureza na aba LIVRO_CAIXA.",
+      "A coluna Natureza identifica retenções e ajustes internos da ficha. O saldo efetivo acumula os movimentos até o fim do período.",
     ],
   ];
   const capaCsv = sheetCsv(["Campo", "Valor"], capaRows);
@@ -314,6 +327,8 @@ export function buildLivroCaixaPacoteContabil(
     const coop = resolveCooperadoFromLancamento(data, l);
     const pgId = pagamentoIdFromOrigemId(l.origemId);
     const map = mapeamentoContaParaOrigem(l.origem);
+    const retencao = naturezaMovimentoLivroCaixa(l.origem) === "retencao_ficha";
+    const ajusteRetencao = retencao && l.tipo === "debito";
     const centro =
       l.origem === "hb_app_repasse" || (l.origem === "desconto_ficha" && /hb|crédito/i.test(l.historico))
         ? "HB Créditos"
@@ -328,7 +343,7 @@ export function buildLivroCaixaPacoteContabil(
       l.mesReferencia,
       l.historico,
       ORIGEM_LABELS[l.origem],
-      naturezaMovimentoLivroCaixa(l.origem) === "retencao_ficha" ? "Retenção ficha" : "Movimento caixa",
+      ajusteRetencao ? "Ajuste de retenção" : retencao ? "Retenção ficha" : "Movimento caixa",
       credito != null ? credito.toFixed(2) : "",
       debito != null ? debito.toFixed(2) : "",
       saldoCorrido.toFixed(2),
@@ -338,8 +353,8 @@ export function buildLivroCaixaPacoteContabil(
       l.origemId ?? "",
       l.responsavel ?? "",
       l.categoria ?? "",
-      map?.contaDebitoSugerida ?? "",
-      map?.contaCreditoSugerida ?? "",
+      ajusteRetencao ? "" : map?.contaDebitoSugerida ?? "",
+      ajusteRetencao ? "" : map?.contaCreditoSugerida ?? "",
       centro,
       "",
     ];
@@ -366,10 +381,10 @@ export function buildLivroCaixaPacoteContabil(
     "Mensalidade ficha (R$)",
     "HB / conta_coop (R$)",
     "Outros descontos (R$)",
-    "Total retenções (R$)",
+    "Total descontos da ficha (R$)",
     "Líquido pago (R$)",
-    "Check bruto = líquido + retenções",
-    "Soma linhas livro crédito retenção (R$)",
+    "Conferência bruto = líquido + retenções do livro",
+    "Retenções líquidas no Livro Caixa (R$)",
     "Soma linhas livro débito (R$)",
   ];
 
@@ -385,15 +400,15 @@ export function buildLivroCaixaPacoteContabil(
       sorted.filter((l) => l.origem === "pagamento_cooperado" && l.tipo === "debito").reduce((s, l) => s + l.valor, 0)
     );
     const taxaLivro = round2(
-      sorted.filter((l) => l.origem === "taxa_cooperativa").reduce((s, l) => s + l.valor, 0)
+      sorted.filter((l) => l.origem === "taxa_cooperativa").reduce((s, l) => s + valorComSinal(l), 0)
     );
     const mensLivro = round2(
-      sorted.filter((l) => l.origem === "mensalidade_ficha").reduce((s, l) => s + l.valor, 0)
+      sorted.filter((l) => l.origem === "mensalidade_ficha").reduce((s, l) => s + valorComSinal(l), 0)
     );
     const hbLivro = round2(
       sorted
         .filter((l) => l.origem === "desconto_ficha" && /hb|crédito|credito/i.test(l.historico))
-        .reduce((s, l) => s + l.valor, 0)
+        .reduce((s, l) => s + valorComSinal(l), 0)
     );
     const outrosLivro = round2(
       sorted
@@ -401,7 +416,7 @@ export function buildLivroCaixaPacoteContabil(
           (l) =>
             l.origem === "desconto_ficha" && !/hb|crédito|credito/i.test(l.historico)
         )
-        .reduce((s, l) => s + l.valor, 0)
+        .reduce((s, l) => s + valorComSinal(l), 0)
     );
     const retLivro = round2(taxaLivro + mensLivro + hbLivro + outrosLivro);
 
@@ -429,7 +444,7 @@ export function buildLivroCaixaPacoteContabil(
       : outrosLivro;
     const retPg = round2(taxa + mens + hb + outros);
     const liquido = pg ? pg.valorLiquido : debitoPg;
-    const check = Math.abs(bruto - round2(liquido + retPg)) < 0.02 ? "OK" : "Revisar";
+    const check = Math.abs(debitoPg - round2(liquido + retLivro)) < 0.02 ? "OK" : "Revisar";
 
     const refs =
       pg?.mesesReferencia?.length
@@ -461,20 +476,24 @@ export function buildLivroCaixaPacoteContabil(
   const eventosCsv = sheetCsv(eventoHeaders, eventoRows);
 
   const taxaMes = round2(
-    lancamentos.filter((l) => l.origem === "taxa_cooperativa").reduce((s, l) => s + l.valor, 0)
+    lancamentos.filter((l) => l.origem === "taxa_cooperativa" && l.tipo === "credito").reduce((s, l) => s + l.valor, 0)
   );
   const mensMes = round2(
-    lancamentos.filter((l) => l.origem === "mensalidade_ficha").reduce((s, l) => s + l.valor, 0)
+    lancamentos.filter((l) => l.origem === "mensalidade_ficha" && l.tipo === "credito").reduce((s, l) => s + l.valor, 0)
   );
   const hbRetido = round2(
     lancamentos
-      .filter((l) => l.origem === "desconto_ficha" && /hb|crédito|credito/i.test(l.historico))
+      .filter((l) => l.origem === "desconto_ficha" && l.tipo === "credito" && /hb|crédito|credito/i.test(l.historico))
       .reduce((s, l) => s + l.valor, 0)
   );
   const descontoAvulsoRetido = round2(lancamentos
     .filter((linha) => linha.tipo === "credito" && linha.origem === "desconto_ficha" &&
       /^pg_desc_.+_\d+_manual$/.test(linha.origemId ?? ""))
     .reduce((total, linha) => total + linha.valor, 0));
+  const ajustesRetencao = round2(
+    lancamentos.filter((l) => l.tipo === "debito" && isOrigemRetencaoContabil(l.origem))
+      .reduce((s, l) => s - l.valor, 0)
+  );
   const retencoesCsv = sheetCsv(
     ["Tipo", "Valor período (R$)", "Destino contábil sugerido"],
     [
@@ -482,6 +501,7 @@ export function buildLivroCaixaPacoteContabil(
       ["Mensalidade retida na ficha", mensMes.toFixed(2), "Receita de serviços associados"],
       ["HB retido na ficha (mercado)", hbRetido.toFixed(2), "Passivo / compensação HB"],
       ["Desconto avulso retido na ficha", descontoAvulsoRetido.toFixed(2), "Crédito retido pela cooperativa"],
+      ...(ajustesRetencao < 0 ? [["Ajustes de retenção", ajustesRetencao.toFixed(2), "Conciliação da composição da baixa"]] : []),
     ]
   );
 

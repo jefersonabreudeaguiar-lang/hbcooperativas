@@ -163,8 +163,8 @@ export function calcularResumoPorCooperadoLivroCaixa(
     if (l.tipo === "credito" && (l.origem === "mensalidade_ficha" || l.origem === "mensalidade")) {
       row.creditoMensalidade = round2(row.creditoMensalidade + l.valor);
     }
-    if (l.tipo === "credito" && l.origem === "desconto_ficha") {
-      row.creditoOutros = round2(row.creditoOutros + l.valor);
+    if (l.origem === "desconto_ficha") {
+      row.creditoOutros = round2(row.creditoOutros + (l.tipo === "credito" ? l.valor : -l.valor));
     }
     if (l.tipo === "debito" && l.origem === "pagamento_cooperado") {
       row.debitoPagamento = round2(row.debitoPagamento + l.valor);

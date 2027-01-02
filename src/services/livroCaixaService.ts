@@ -123,11 +123,10 @@ export function compareLancamentoSequencia(a: LivroCaixaLancamento, b: LivroCaix
   const aSeq = a.numeroSequencia ?? Number.MAX_SAFE_INTEGER;
   const bSeq = b.numeroSequencia ?? Number.MAX_SAFE_INTEGER;
   if (aSeq !== bSeq) return aSeq - bSeq;
-  if (a.numeroSequencia != null && b.numeroSequencia != null && a.numeroSequencia === b.numeroSequencia) {
-    if (a.tipo !== b.tipo) return a.tipo === "debito" ? -1 : 1;
-    return a.createdAt.localeCompare(b.createdAt);
+  if (a.numeroSequencia != null && b.numeroSequencia != null && a.tipo !== b.tipo) {
+    return a.tipo === "debito" ? -1 : 1;
   }
-  return a.createdAt.localeCompare(b.createdAt);
+  return a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id);
 }
 
 export function getControleAnualLivroCaixa(data: AppData, cooperativaId: string): LivroCaixaControleAnual | undefined {
