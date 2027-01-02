@@ -39,7 +39,6 @@ import {
   inicioPeriodoLivroCaixaComHistorico,
   parseNumeroSequenciaInput,
   podeExcluirLancamentoLivroCaixa,
-  resumoLivroCaixa,
   solicitarEncerramentoAnoLivroCaixa,
 } from "@/services/livroCaixaService";
 import { APP_BUILD_VERSION } from "@/lib/appBuildVersion";
@@ -54,6 +53,7 @@ import {
   saldoCorridoFinalPlanilha,
   LIVRO_CAIXA_LINHAS_POR_PAGINA,
   lancamentosLivroCaixaPeriodo,
+  lancamentosLivroCaixaMesCalendario,
   saldoLivroCaixaAntesData,
   saldoLivroCaixaAntesMes,
 } from "@/services/livroCaixaPlanilha";
@@ -239,11 +239,8 @@ export default function LivroCaixaPage() {
     () => (dataCaixa && coopId ? mesesLivroCaixa(dataCaixa, coopId) : [getCurrentMesReferencia()]),
     [dataCaixa, coopId]
   );
-  const resumoMes = useMemo(
-    () =>
-      dataCaixa && coopId
-        ? resumoLivroCaixa(dataCaixa, coopId, mes)
-        : { saldo: 0, saldoCaixaEfetivo: 0, totalCreditos: 0, totalDebitos: 0, totalCreditosRetencao: 0, lancamentos: [] },
+  const lancamentosMes = useMemo(
+    () => (dataCaixa && coopId ? lancamentosLivroCaixaMesCalendario(dataCaixa, coopId, mes) : []),
     [dataCaixa, coopId, mes]
   );
   const lancamentosVisao = useMemo(() => {
@@ -251,8 +248,8 @@ export default function LivroCaixaPage() {
     if (modoVisualizacao === "periodo") {
       return lancamentosLivroCaixaPeriodo(dataCaixa, coopId, filtroDe, filtroAte);
     }
-    return resumoMes.lancamentos;
-  }, [dataCaixa, coopId, modoVisualizacao, filtroDe, filtroAte, resumoMes.lancamentos]);
+    return lancamentosMes;
+  }, [dataCaixa, coopId, modoVisualizacao, filtroDe, filtroAte, lancamentosMes]);
 
   const resumoOperacional = useMemo(
     () => calcularResumoOperacionalLivroCaixa(lancamentosVisao),
@@ -335,10 +332,10 @@ export default function LivroCaixaPage() {
 
   useEffect(() => {
     if (!dataCaixa || !coopId) return;
-    if (resumoMes.lancamentos.length > 0) return;
+    if (lancamentosMes.length > 0) return;
     const preferido = mesReferenciaInicialLivroCaixa(dataCaixa, coopId);
     if (preferido !== mes) setMes(preferido);
-  }, [dataCaixa, coopId, mes, resumoMes.lancamentos.length]);
+  }, [dataCaixa, coopId, mes, lancamentosMes.length]);
 
   if (!permUser) return null;
   if (!data || !coopId) {
@@ -1229,7 +1226,7 @@ export default function LivroCaixaPage() {
             <FormField label="Valor (R$)" required>
               <Input type="number" step="0.01" min={0} value={valor} onChange={(e) => setValor(e.target.value)} />
             </FormField>
-            <FormField label="Data">
+            <FormField label="Data do movimento" hint="Use a data do extrato para entradas e saídas bancárias." required>
               <Input type="date" value={dataLanc} onChange={(e) => setDataLanc(e.target.value)} />
             </FormField>
           </div>

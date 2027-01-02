@@ -82,3 +82,14 @@ export function saldoLivroCaixaAntesData(data: AppData, cooperativaId: string, d
   const linhas = buildPlanilhaLinhasCronologico(anteriores);
   return linhas.length ? linhas[linhas.length - 1].saldoCorrido : 0;
 }
+
+/** O saldo mensal segue a data do movimento, preservando a competência da ficha. */
+export function lancamentosLivroCaixaMesCalendario(
+  data: AppData,
+  cooperativaId: string,
+  mes: string
+): LivroCaixaLancamento[] {
+  return ordenarLancamentosPlanilha(
+    lancamentosLivroCaixa(data, cooperativaId).filter(lancamento => lancamento.data.startsWith(`${mes}-`))
+  );
+}

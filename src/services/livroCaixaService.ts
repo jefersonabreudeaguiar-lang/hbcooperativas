@@ -902,19 +902,15 @@ export function auditarLivroCaixaContabilCooperativa(data: AppData, cooperativaI
 }
 
 export function mesesLivroCaixa(data: AppData, cooperativaId: string): string[] {
-  const set = new Set(
-    lancamentosLivroCaixa(data, cooperativaId).map((l) => l.mesReferencia)
-  );
+  const set = new Set([getCurrentMesReferencia()]);
   for (const l of lancamentosLivroCaixa(data, cooperativaId)) {
     if (l.data.length >= 7) set.add(l.data.slice(0, 7));
   }
   for (const p of data.pagamentosCooperado) {
     if (p.cooperativaId !== cooperativaId || p.status !== "confirmado") continue;
-    for (const m of mesesReferenciaPagamento(p)) set.add(m);
     const dl = dataLancamentoPagamento(p);
     if (dl.length >= 7) set.add(dl.slice(0, 7));
   }
-  set.add(getCurrentMesReferencia());
   return [...set].sort().reverse();
 }
 
@@ -942,10 +938,8 @@ export function inicioPeriodoLivroCaixaComHistorico(data: AppData, cooperativaId
 }
 
 export function mesReferenciaInicialLivroCaixa(data: AppData, cooperativaId: string): string {
-  for (const m of mesesLivroCaixa(data, cooperativaId)) {
-    if (lancamentosLivroCaixa(data, cooperativaId, m).length > 0) return m;
-  }
-  return getCurrentMesReferencia();
+  const mesesLancados = lancamentosLivroCaixa(data, cooperativaId).map((l) => mesFromData(l.data));
+  return mesesLancados.sort().at(-1) || getCurrentMesReferencia();
 }
 
 export function isLancamentoSemSequenciaLegado(l: LivroCaixaLancamento): boolean {

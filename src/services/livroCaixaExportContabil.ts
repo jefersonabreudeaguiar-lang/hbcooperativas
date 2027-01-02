@@ -5,15 +5,14 @@ import {
   auditarLivroCaixaContabilCooperativa,
   getControleAnualLivroCaixa,
   isOrigemRetencaoContabil,
-  lancamentosLivroCaixa,
   lancamentosLivroCaixaPorData,
   pagamentoIdFromOrigemId,
-  resumoLivroCaixa,
 } from "@/services/livroCaixaService";
 import {
   buildPlanilhaLinhas,
   saldoCorridoFinalPlanilha,
   lancamentosLivroCaixaPeriodo,
+  lancamentosLivroCaixaMesCalendario,
   saldoLivroCaixaAntesData,
   saldoLivroCaixaAntesMes,
 } from "@/services/livroCaixaPlanilha";
@@ -223,7 +222,7 @@ export function resolverLancamentosExport(
     };
   }
   const mes = opts.mesReferencia ?? mesAberto;
-  let lancamentos = lancamentosLivroCaixa(data, cooperativaId, mes);
+  let lancamentos = lancamentosLivroCaixaMesCalendario(data, cooperativaId, mes);
   if (opts.somenteMesEmAberto) {
     lancamentos = lancamentos.filter((l) => l.mesReferencia === mesAberto);
   }
@@ -253,7 +252,6 @@ export function buildLivroCaixaPacoteContabil(
       ? opts.mesReferencia
       : lancamentos[0]?.mesReferencia ?? new Date().toISOString().slice(0, 7);
 
-  const resumoMes = resumoLivroCaixa(data, cooperativaId, opts.modo === "mes" ? opts.mesReferencia : undefined);
   const linhasPlan = buildPlanilhaLinhas(lancamentos, saldoInicial);
   const saldoFinal = saldoCorridoFinalPlanilha(linhasPlan, saldoInicial);
 
@@ -266,7 +264,7 @@ export function buildLivroCaixaPacoteContabil(
   );
   const saldoEfetivoFromResumo =
     opts.modo === "mes" && opts.mesReferencia
-      ? resumoLivroCaixa(data, cooperativaId, opts.mesReferencia).saldoCaixaEfetivo
+      ? round2(creditosPeriodo - debitosPeriodo - retencoesPeriodo)
       : round2(saldoFinal - retencoesPeriodo);
 
   const capaRows: (string | number)[][] = [

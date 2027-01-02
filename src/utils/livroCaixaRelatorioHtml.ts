@@ -12,6 +12,7 @@ import { getTotalAPagarCooperado } from "@/services/notaPedidoService";
 import {
   buildPlanilhaLinhas,
   lancamentosLivroCaixaPeriodo,
+  lancamentosLivroCaixaMesCalendario,
   saldoCorridoFinalPlanilha,
   saldoLivroCaixaAntesData,
   saldoLivroCaixaAntesMes,
@@ -340,7 +341,7 @@ export function gerarRelatorioLivroCaixaPlanilhaHtml(
     saldoInicial = saldoLivroCaixaAntesData(data, cooperativaId, opts.dataIso);
   } else if (opts.modo === "mes" && opts.mesReferencia) {
     tituloPeriodo = `Mês ${formatMesReferencia(opts.mesReferencia)}`;
-    lancamentos = lancamentosLivroCaixa(data, cooperativaId, opts.mesReferencia);
+    lancamentos = lancamentosLivroCaixaMesCalendario(data, cooperativaId, opts.mesReferencia);
     saldoInicial = saldoLivroCaixaAntesMes(data, cooperativaId, opts.mesReferencia);
     if (opts.somenteMesEmAberto) {
       lancamentos = lancamentos.filter((l) => l.mesReferencia === mesAberto);

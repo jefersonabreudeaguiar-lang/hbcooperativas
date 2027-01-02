@@ -7,7 +7,12 @@ import type { AppData, FichaCorrida, NotaPedido, PagamentoCooperadoRegistro } fr
 import {
   buildLivroCaixaPacoteContabil,
   naturezaMovimentoLivroCaixa,
+  resolverLancamentosExport,
 } from "../src/services/livroCaixaExportContabil.ts";
+import {
+  buildPlanilhaLinhas,
+  saldoCorridoFinalPlanilha,
+} from "../src/services/livroCaixaPlanilha.ts";
 import {
   lancarPagamentoCooperadoNoCaixa,
   reconciliarLivroCaixaContabilCooperativa,
@@ -133,5 +138,25 @@ assert.ok(livro.includes("12345678901"), "deve incluir CPF");
 const eventos = pacote.files.find((f) => f.name === "03_EVENTOS_PAGAMENTO.csv")!.content;
 assert.ok(eventos.includes("OK"), "check bruto = líquido + retenções");
 assert.ok(eventos.includes("100.00"), "HB na aba eventos");
+
+const pagamentoDeOutraCompetencia = {
+  ...pagamento,
+  id: "pg_test_2",
+  mesReferencia: "2026-08",
+  descontosExtras: [],
+  valorLiquido: 950,
+  fichaIds: [],
+  notaPedidoIds: [],
+  pagoEm: "2026-10-02T14:00:00.000Z",
+};
+data = lancarPagamentoCooperadoNoCaixa(data, pagamentoDeOutraCompetencia);
+const agosto = resolverLancamentosExport(data, COOP, { modo: "mes", mesReferencia: "2026-08" });
+const outubro = resolverLancamentosExport(data, COOP, { modo: "mes", mesReferencia: "2026-10" });
+assert.equal(agosto.lancamentos.length, 0);
+assert.ok(outubro.lancamentos.length > 0);
+assert.ok(outubro.lancamentos.every(l => l.data === "2026-10-02" && l.mesReferencia === "2026-08"));
+const linhasOutubro = buildPlanilhaLinhas(outubro.lancamentos, outubro.saldoInicial);
+assert.equal(saldoCorridoFinalPlanilha(linhasOutubro, outubro.saldoInicial), -1785.1);
+assert.equal(resolverLancamentosExport(data, "outra-cooperativa", { modo: "mes", mesReferencia: "2026-10" }).lancamentos.length, 0);
 
 console.log("test-livro-caixa-export-contabil: OK");
